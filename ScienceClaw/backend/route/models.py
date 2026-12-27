@@ -13,8 +13,10 @@ from backend.models import (
     CreateModelRequest,
     UpdateModelRequest,
     list_user_models,
+    public_model_dict,
     resolve_provider_base_url,
 )
+from backend.security import validate_model_base_url
 
 router = APIRouter(prefix="/models", tags=["models"])
 from loguru import logger
@@ -44,6 +46,8 @@ async def verify_model_connection(provider: str, base_url: str | None, api_key: 
             )
         else:
             resolved_base_url = resolve_provider_base_url(provider, base_url)
+            if resolved_base_url:
+                resolved_base_url = validate_model_base_url(resolved_base_url)
             logger.info(f"[verify_model] Using ChatOpenAI, base_url={resolved_base_url or '(default)'}")
             chat = ChatOpenAI(
                 model=model_name,
@@ -111,6 +115,11 @@ async def list_models(current_user: User = Depends(require_user)):
 async def create_model(body: CreateModelRequest, current_user: User = Depends(require_user)):
     """Add a user defined model"""
     resolved_base_url = resolve_provider_base_url(body.provider, body.base_url)
+    if resolved_base_url:
+        try:
+            resolved_base_url = validate_model_base_url(resolved_base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     logger.info(f"[create_model] provider={body.provider}, model_name={body.model_name}, "
                 f"name={body.name}, base_url={resolved_base_url}, has_api_key={bool(body.api_key)}")
     await verify_model_connection(body.provider, resolved_base_url, body.api_key, body.model_name)
@@ -138,8 +147,7 @@ async def create_model(body: CreateModelRequest, current_user: User = Depends(re
     
     await db.get_collection("models").insert_one(doc)
     
-    # Return with id
-    return ApiResponse(data=new_model.model_dump())
+    return ApiResponse(data=public_model_dict(new_model))
 
 class DetectContextWindowRequest(BaseModel):
     provider: str
@@ -154,7 +162,7 @@ async def _probe_context_window_via_api(base_url: str | None, api_key: str | Non
     if not api_key:
         return None
     import httpx
-    url = (base_url or "https://api.openai.com/v1").rstrip("/")
+    url = validate_model_base_url(base_url or "https://api.openai.com/v1").rstrip("/")
     headers = {"Authorization": f"Bearer {api_key}"}
     try:
         async with httpx.AsyncClient(timeout=10) as client:
@@ -202,6 +210,11 @@ async def detect_context_window(body: DetectContextWindowRequest, current_user: 
 
     api_key = body.api_key
     base_url = resolve_provider_base_url(body.provider, body.base_url)
+    if base_url:
+        try:
+            base_url = validate_model_base_url(base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     if body.model_id and (not api_key):
         existing = await db.get_collection("models").find_one({"_id": body.model_id})
         if existing:
@@ -241,12 +254,22 @@ async def update_model(model_id: str, body: UpdateModelRequest, current_user: Us
         merged_provider,
         update_data.get("base_url", existing.get("base_url")),
     )
+    if merged_base_url:
+        try:
+            merged_base_url = validate_model_base_url(merged_base_url)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     merged_api_key = update_data.get("api_key", existing.get("api_key"))
     merged_model_name = update_data.get("model_name", existing.get("model_name"))
     
     if any(k in update_data for k in ["base_url", "api_key", "model_name"]):
         await verify_model_connection(merged_provider, merged_base_url, merged_api_key, merged_model_name)
     if "base_url" in update_data:
+        if merged_base_url:
+            try:
+                merged_base_url = validate_model_base_url(merged_base_url)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
         update_data["base_url"] = merged_base_url
 
     update_data["updated_at"] = int(time.time())

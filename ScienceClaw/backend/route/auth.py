@@ -7,6 +7,7 @@ from typing import Any, Optional
 from datetime import datetime
 
 from fastapi import APIRouter, Response, Request, HTTPException, Depends
+from fastapi.responses import Response as FastAPIResponse
 from pydantic import BaseModel, Field
 import bcrypt
 
@@ -97,7 +98,10 @@ def _user_doc_to_auth_user(doc: dict[str, Any]) -> AuthUser:
 
 @router.get("/check-default-password", response_model=ApiResponse)
 async def check_default_password() -> ApiResponse:
-    """Check whether the bootstrap admin account still uses the default password."""
+    """Check whether the bootstrap admin account still uses the default password.
+
+    The response never includes the password itself.
+    """
     username = str(getattr(settings, "bootstrap_admin_username", "admin") or "admin").strip()
     default_pwd = str(getattr(settings, "bootstrap_admin_password", "admin123") or "admin123")
 
@@ -113,13 +117,38 @@ async def check_default_password() -> ApiResponse:
         stored_hash = stored_hash.encode("utf-8")
 
     is_default = bcrypt.checkpw(default_pwd.encode("utf-8"), stored_hash)
-    return ApiResponse(data={"is_default": is_default, "username": username, "password": default_pwd if is_default else None})
+    return ApiResponse(data={"is_default": is_default})
+
+
+_LOGIN_FAILURES: dict[str, list[float]] = {}
+_LOGIN_WINDOW_SECONDS = 300
+_LOGIN_MAX_FAILURES = 10
+
+
+def _login_client_key(request: Request, username: str) -> str:
+    client_ip = request.client.host if request.client else "unknown"
+    return f"{client_ip}:{(username or '').strip().lower()}"
+
+
+def _login_blocked(key: str) -> bool:
+    now = time.time()
+    stamps = [ts for ts in _LOGIN_FAILURES.get(key, []) if now - ts < _LOGIN_WINDOW_SECONDS]
+    _LOGIN_FAILURES[key] = stamps
+    return len(stamps) >= _LOGIN_MAX_FAILURES
+
+
+def _record_login_failure(key: str) -> None:
+    _LOGIN_FAILURES.setdefault(key, []).append(time.time())
 
 
 @router.post("/login", response_model=ApiResponse)
-async def login(body: LoginRequest, response: Response):
+async def login(body: LoginRequest, request: Request, response: Response):
+    login_key = _login_client_key(request, body.username)
+    if _login_blocked(login_key):
+        return ApiResponse(code=429, msg="Too many login attempts, please try again later")
     user_doc = await db.get_collection("users").find_one({"username": body.username})
     if not user_doc:
+        _record_login_failure(login_key)
         return ApiResponse(code=401, msg="Invalid username or password")
     
     # Check password
@@ -128,6 +157,7 @@ async def login(body: LoginRequest, response: Response):
         stored_hash = stored_hash.encode('utf-8')
         
     if not bcrypt.checkpw(body.password.encode('utf-8'), stored_hash):
+        _record_login_failure(login_key)
         return ApiResponse(code=401, msg="Invalid username or password")
 
     if not user_doc.get("is_active", True):
@@ -176,10 +206,14 @@ async def login(body: LoginRequest, response: Response):
     )
 
 @router.post("/register", response_model=ApiResponse)
-async def register(body: RegisterRequest):
+async def register(body: RegisterRequest, response: Response):
+    if not getattr(settings, "registration_enabled", True):
+        return ApiResponse(code=403, msg="Registration is disabled")
     username = (body.username or body.email or "").strip()
     if not username:
         return ApiResponse(code=400, msg="Username/email required")
+    if len(body.password or "") < 8:
+        return ApiResponse(code=400, msg="Password must be at least 8 characters")
 
     existing = await db.get_collection("users").find_one({"username": username})
     if existing:
@@ -223,6 +257,7 @@ async def register(body: RegisterRequest):
         }
     )
 
+    _set_session_cookie(response, access_token)
     return ApiResponse(
         data=TokenResponse(
             user=_user_doc_to_auth_user(new_user),
@@ -230,6 +265,17 @@ async def register(body: RegisterRequest):
             refresh_token=refresh_token,
             token_type="Bearer",
         ).model_dump()
+    )
+
+
+def _set_session_cookie(response: Response, access_token: str) -> None:
+    response.set_cookie(
+        key=settings.session_cookie,
+        value=access_token,
+        max_age=settings.session_max_age,
+        httponly=True,
+        secure=settings.https_only,
+        samesite="lax",
     )
 
 @router.get("/status", response_model=ApiResponse)
@@ -254,11 +300,26 @@ async def get_auth_status(current_user: Optional[User] = Depends(get_current_use
         )
 
     if not current_user:
-        return ApiResponse(data=AuthStatusData(authenticated=False, auth_provider=auth_provider).model_dump())
+        payload = AuthStatusData(authenticated=False, auth_provider=auth_provider).model_dump()
+        payload["registration_enabled"] = bool(getattr(settings, "registration_enabled", True))
+        return ApiResponse(data=payload)
 
     user_doc = await db.get_collection("users").find_one({"_id": str(current_user.id)})
     user = _user_doc_to_auth_user(user_doc or {"_id": current_user.id, "username": current_user.username, "email": "", "role": current_user.role})
-    return ApiResponse(data=AuthStatusData(authenticated=True, auth_provider=auth_provider, user=user).model_dump())
+    payload = AuthStatusData(authenticated=True, auth_provider=auth_provider, user=user).model_dump()
+    payload["registration_enabled"] = bool(getattr(settings, "registration_enabled", True))
+    return ApiResponse(data=payload)
+
+
+@router.get("/verify")
+async def verify_session(current_user: Optional[User] = Depends(get_current_user)):
+    """Return 204 when the caller has a valid session. Used by the sandbox reverse proxy."""
+    auth_provider = getattr(settings, "auth_provider", "local")
+    if auth_provider == "none":
+        return FastAPIResponse(status_code=204)
+    if not current_user:
+        raise HTTPException(status_code=401, detail="Not authenticated")
+    return FastAPIResponse(status_code=204)
 
 
 @router.get("/me", response_model=ApiResponse)
@@ -270,7 +331,7 @@ async def me(current_user: User = Depends(require_user)) -> ApiResponse:
 
 
 @router.post("/refresh", response_model=ApiResponse)
-async def refresh(body: RefreshTokenRequest) -> ApiResponse:
+async def refresh(body: RefreshTokenRequest, response: Response) -> ApiResponse:
     doc = await db.get_collection("user_sessions").find_one({"refresh_token": body.refresh_token})
     if not doc:
         raise HTTPException(status_code=401, detail="Invalid refresh token")
@@ -282,6 +343,7 @@ async def refresh(body: RefreshTokenRequest) -> ApiResponse:
     await db.get_collection("user_sessions").delete_one({"_id": old_session_id})
 
     access_token = secrets.token_urlsafe(32)
+    refresh_token = secrets.token_urlsafe(48)
     expires_at = int(time.time()) + settings.session_max_age
     await db.get_collection("user_sessions").insert_one(
         {
@@ -291,11 +353,18 @@ async def refresh(body: RefreshTokenRequest) -> ApiResponse:
             "role": str(doc.get("role") or "user"),
             "created_at": int(time.time()),
             "expires_at": expires_at,
-            "refresh_token": body.refresh_token,
+            "refresh_token": refresh_token,
             "refresh_expires_at": int(doc.get("refresh_expires_at") or 0),
         }
     )
-    return ApiResponse(data=RefreshTokenResponse(access_token=access_token, token_type="Bearer").model_dump())
+    _set_session_cookie(response, access_token)
+    return ApiResponse(
+        data={
+            "access_token": access_token,
+            "refresh_token": refresh_token,
+            "token_type": "Bearer",
+        }
+    )
 
 
 @router.post("/change-password", response_model=ApiResponse)
@@ -310,11 +379,15 @@ async def change_password(body: ChangePasswordRequest, current_user: User = Depe
     if not stored_hash or not bcrypt.checkpw(body.old_password.encode("utf-8"), stored_hash):
         raise HTTPException(status_code=400, detail="Invalid old password")
 
+    if len(body.new_password or "") < 8:
+        raise HTTPException(status_code=400, detail="Password must be at least 8 characters")
+
     hashed = bcrypt.hashpw(body.new_password.encode("utf-8"), bcrypt.gensalt()).decode("utf-8")
     await db.get_collection("users").update_one(
         {"_id": str(current_user.id)},
         {"$set": {"password_hash": hashed, "updated_at": int(time.time())}},
     )
+    await db.get_collection("user_sessions").delete_many({"user_id": str(current_user.id)})
     return ApiResponse(data={"ok": True})
 
 
@@ -334,8 +407,11 @@ async def change_fullname(body: ChangeFullnameRequest, current_user: User = Depe
 @router.post("/logout", response_model=ApiResponse)
 async def logout(request: Request, response: Response):
     session_id = request.cookies.get(settings.session_cookie)
+    auth = request.headers.get("authorization") or request.headers.get("Authorization") or ""
+    if not session_id and auth.lower().startswith("bearer "):
+        session_id = auth.split(" ", 1)[1].strip()
     if session_id:
         await db.get_collection("user_sessions").delete_one({"_id": session_id})
-    
+
     response.delete_cookie(settings.session_cookie)
     return ApiResponse(data={"ok": True})

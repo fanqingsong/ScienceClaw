@@ -32,9 +32,6 @@
                     class="text-[13px] text-[var(--text-primary)] font-medium after:content-[&quot;*&quot;] after:text-[var(--function-error)] after:ml-[4px]">
                     <span>{{ t('Password') }}</span>
                   </label>
-                  <span
-                    class="underline text-[var(--text-tertiary)] text-[13px] leading-[18px] transition-opacity cursor-pointer select-none hover:opacity-80 active:opacity-80"
-                    @click="emits('switchToReset')">{{ t('Forgot Password?') }}</span>
                 </div>
                 <div class="relative w-full">
                   <input v-model="formData.password"
@@ -71,7 +68,7 @@
               <div v-if="defaultCredentials" 
                 class="flex items-center gap-[8px] px-[14px] py-[10px] rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-700/40 text-amber-700 dark:text-amber-300 text-[12px] leading-[18px]">
                 <Info :size="14" class="shrink-0 mt-[1px]" />
-                <span>{{ t('Default login') }}: {{ t('Username') }} <strong>{{ defaultCredentials.username }}</strong>，{{ t('Password') }} <strong>{{ defaultCredentials.password }}</strong></span>
+                <span>{{ t('Default login') }}: {{ t('Username') }} <strong>{{ defaultCredentials.username }}</strong>. {{ t('Please change the default password after login.') }}</span>
               </div>
             </div>
           </div>
@@ -213,8 +210,8 @@ onMounted(async () => {
 
   try {
     const result = await checkDefaultPassword()
-    if (result.is_default && result.username && result.password) {
-      defaultCredentials.value = { username: result.username, password: result.password }
+    if (result.is_default) {
+      defaultCredentials.value = { username: 'admin', password: '' }
     }
   } catch {
     // ignore

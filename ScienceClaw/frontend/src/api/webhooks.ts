@@ -1,25 +1,7 @@
 /**
  * Webhook management API (via task-service).
  */
-import axios from 'axios';
-import { getStoredToken } from './auth';
-
-const TASK_SERVICE_BASE =
-  (import.meta as any).env?.VITE_TASK_SERVICE_URL ?? '';
-
-const client = axios.create({
-  baseURL: TASK_SERVICE_BASE || '/task-service',
-  timeout: 30000,
-  headers: { 'Content-Type': 'application/json' },
-});
-
-client.interceptors.request.use((config) => {
-  const token = getStoredToken();
-  if (token && !config.headers.Authorization) {
-    config.headers.Authorization = `Bearer ${token}`;
-  }
-  return config;
-});
+import { taskClient as client } from './taskClient';
 
 export interface Webhook {
   id: string;

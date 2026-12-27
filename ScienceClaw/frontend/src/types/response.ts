@@ -17,6 +17,8 @@ export interface GetSessionResponse {
     status: SessionStatus;
     events: AgentSSEEvent[];
     is_shared: boolean;
+    share_token?: string | null;
+    share_expires_at?: number | null;
     mode: string;
     model_config_id: string | null;
 }
@@ -63,6 +65,8 @@ export interface SignedUrlResponse {
 export interface ShareSessionResponse {
     session_id: string;
     is_shared: boolean;
+    share_token?: string | null;
+    share_expires_at?: number | null;
 }
 
 export interface SharedSessionResponse {

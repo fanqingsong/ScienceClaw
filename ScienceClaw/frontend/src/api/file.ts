@@ -13,7 +13,7 @@ export interface FileInfo {
   upload_date: string;
   metadata?: Record<string, any>;
   file_url?: string;
-  category?: 'result' | 'process';
+  category?: 'result' | 'process' | 'system';
 }
 
 
@@ -42,7 +42,8 @@ export async function uploadFile(file: File, sessionId: string): Promise<FileInf
  * @returns File download result
  */
 export async function downloadFile(fileId: string): Promise<Blob> {
-  const response = await apiClient.get(`/files/${fileId}/download`, {
+  const response = await apiClient.get('/file/download', {
+    params: { path: fileId },
     responseType: 'blob',
   });
   

@@ -63,7 +63,7 @@ watch(() => props.file?.file_id, async (fileId) => {
         if (sandboxPath) {
             const sessionId = (props.file?.metadata?.session_id as string)
                 || (route.params.sessionId as string);
-            blob = await downloadSandboxFile(sessionId, sandboxPath);
+            blob = await downloadSandboxFile(sessionId, sandboxPath, route.path.startsWith('/share'));
         } else {
             blob = await downloadFile(fileId);
         }

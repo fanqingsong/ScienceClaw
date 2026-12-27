@@ -66,6 +66,10 @@ class IMUserBindingManager:
             }
         )
         if existing:
+            existing_owner = str(existing.get("science_user_id") or "")
+            existing_status = str(existing.get("status") or "")
+            if existing_status == "active" and existing_owner and existing_owner != science_user_id:
+                raise ValueError("This IM account is already bound to another user")
             await db.get_collection(self.collection_name).update_one(
                 {"_id": existing["_id"]},
                 {

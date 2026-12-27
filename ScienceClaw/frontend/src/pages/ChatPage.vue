@@ -148,7 +148,7 @@
             </div>
             <ChatMessage v-else-if="group.type === 'single' && group.message" :message="group.message"
               @toolClick="handleToolClick" @suggestionClick="handleSuggestionClick" @convertToPdf="handleConvertToPdf" :mode="mode"
-              :isLast="index === lastProcessGroupIndex" :isLoading="isLoading" />
+              :isLast="index === groupedMessages.length - 1" :isLoading="isLoading" />
           </template>
 
           <!-- Loading indicator -->
@@ -242,7 +242,7 @@ import { useI18n } from 'vue-i18n';
 import ChatBox from '../components/ChatBox.vue';
 import ChatMessage from '../components/ChatMessage.vue';
 import * as agentApi from '../api/agent';
-import { Message, MessageContent, ToolContent, StepContent, AttachmentsContent, ThinkingContent } from '../types/message';
+import { Message, MessageContent, ToolContent, StepContent, AttachmentsContent } from '../types/message';
 import {
   StepEventData,
   ToolEventData,
@@ -255,16 +255,13 @@ import {
   AgentSSEEvent,
 } from '../types/event';
 import ToolPanel from '../components/ToolPanel.vue'
-import PlanPanel from '../components/PlanPanel.vue';
-import { ArrowDown, FileSearch, PanelLeft, Lock, Globe, Link, Check, Package, Wrench, X } from 'lucide-vue-next';
+import { ArrowDown, FileSearch, Lock, Globe, Link, Check, Package, Wrench, X } from 'lucide-vue-next';
 import ShareIcon from '@/components/icons/ShareIcon.vue';
 import { showErrorToast, showSuccessToast } from '../utils/toast';
 import type { FileInfo } from '../api/file';
-import { useLeftPanel } from '../composables/useLeftPanel'
 import { useSessionListUpdate } from '../composables/useSessionListUpdate'
 import { useSessionFileList } from '../composables/useSessionFileList'
 import { useFilePanel } from '../composables/useFilePanel'
-import { useAuth } from '../composables/useAuth' // Import useAuth
 import { copyToClipboard } from '../utils/dom'
 import { SessionStatus } from '../types/response';
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover';
@@ -275,7 +272,6 @@ import { useSessionNotifications } from '../composables/useSessionNotifications'
 import { consumePendingChat } from '../composables/usePendingChat';
 
 import { useMessageGrouper } from '../composables/useMessageGrouper';
-import ProcessMessage from '../components/ProcessMessage.vue';
 import ActivityPanel from '../components/ActivityPanel.vue';
 import type { ActivityItem } from '../components/ActivityPanel.vue';
 
@@ -283,7 +279,6 @@ const router = useRouter()
 const { t, locale } = useI18n()
 const { shared } = useSessionFileList()
 const { hideFilePanel, showFileListPanel } = useFilePanel()
-const { currentUser } = useAuth()
 const { updateSessionTitle } = useSessionListUpdate()
 const { onSessionUpdated } = useSessionNotifications()
 
@@ -311,6 +306,7 @@ const createInitialState = () => ({
   cancelCurrentChat: null as (() => void) | null,
   attachments: [] as FileInfo[],
   shareMode: 'private' as 'private' | 'public', // Default to private mode
+  shareToken: '',
   linkCopied: false,
   sharingLoading: false, // Loading state for share operations
   mode: 'deep' as string,
@@ -341,6 +337,7 @@ const {
   cancelCurrentChat,
   attachments,
   shareMode,
+  shareToken,
   linkCopied,
   sharingLoading,
   mode,
@@ -612,7 +609,7 @@ const handleToolEvent = (toolData: ToolEventData) => {
       smartMerge(merged, toolContent);
       activityItems.value[existingIdx] = {
         ...activityItems.value[existingIdx],
-        tool: merged,
+        tool: merged as ToolContent,
       };
     } else {
       activityItems.value.push({
@@ -991,8 +988,16 @@ const chat = async (message: string = '', files: FileInfo[] = [], reconnect: boo
           clearSSETimer();
           if (isStale()) return;
           console.error('Chat error:', error);
-          isLoading.value = false;
           cancelCurrentChat.value = null;
+          if (isLoading.value) {
+            window.setTimeout(() => {
+              if (!isStale() && sessionId.value === chatSessionId) {
+                chat('', [], true);
+              }
+            }, 1500);
+            return;
+          }
+          isLoading.value = false;
         }
       }
     );
@@ -1031,6 +1036,8 @@ const restoreSession = async () => {
     console.warn('[restoreSession] FAILED to load session:', error);
     if (error?.code === 404) {
       showErrorToast(t('Session not found'));
+    } else {
+      showErrorToast(t('Failed to load session'));
     }
     if (!isStale()) {
       router.replace('/');
@@ -1045,6 +1052,7 @@ const restoreSession = async () => {
     updateSessionTitle(sessionId.value, session.title);
   }
   shareMode.value = session.is_shared ? 'public' : 'private';
+  shareToken.value = session.share_token || '';
   if (session.mode) {
     mode.value = session.mode;
   }
@@ -1111,6 +1119,10 @@ const restoreSession = async () => {
   onSessionUpdated(({ session_id, session_event }) => {
     if (!sessionId.value || session_id !== sessionId.value || _unmounted) return;
     if (session_event) {
+      // Live chat SSE already delivers events for this page.
+      if (cancelCurrentChat.value) {
+        return;
+      }
       if (session_event.event === 'message' && session_event.data?.role === 'user') {
         isLoading.value = true;
         lastTurnHadError.value = false;
@@ -1258,12 +1270,14 @@ const handleScroll = (_: Event) => {
   follow.value = simpleBarRef.value?.isScrolledToBottom() ?? false;
 }
 
-const handleStop = () => {
+const handleStop = async () => {
   if (sessionId.value) {
-    agentApi.stopSession(sessionId.value);
-    // Manually set loading to false to reflect UI change immediately
+    try {
+      await agentApi.stopSession(sessionId.value);
+    } catch (error) {
+      console.error('Failed to stop session:', error);
+    }
     isLoading.value = false;
-    // Also clear the cancel function if it exists (SSE connection)
     if (cancelCurrentChat.value) {
       cancelCurrentChat.value();
       cancelCurrentChat.value = null;
@@ -1290,9 +1304,11 @@ const handleShareModeChange = async (mode: 'private' | 'public') => {
     sharingLoading.value = true;
     
     if (mode === 'public') {
-      await agentApi.shareSession(sessionId.value);
+      const shared = await agentApi.shareSession(sessionId.value);
+      shareToken.value = shared.share_token || '';
     } else {
       await agentApi.unshareSession(sessionId.value);
+      shareToken.value = '';
     }
     
     shareMode.value = mode;
@@ -1310,7 +1326,8 @@ const handleInstantShare = async () => {
   
   try {
     sharingLoading.value = true;
-    await agentApi.shareSession(sessionId.value);
+    const shared = await agentApi.shareSession(sessionId.value);
+    shareToken.value = shared.share_token || '';
     shareMode.value = 'public';
     linkCopied.value = false;
     
@@ -1324,23 +1341,15 @@ const handleInstantShare = async () => {
   }
 }
 
-const formatStatsDuration = (ms: number): string => {
-  if (ms < 1000) return `${ms}ms`;
-  if (ms < 60000) return `${(ms / 1000).toFixed(1)}s`;
-  const mins = Math.floor(ms / 60000);
-  const secs = ((ms % 60000) / 1000).toFixed(0);
-  return `${mins}m ${secs}s`;
-};
-
-const formatTokenCount = (count: number): string => {
-  if (count < 1000) return `${count}`;
-  return `${(count / 1000).toFixed(1)}K`;
-};
-
 const handleCopyLink = async () => {
   if (!sessionId.value) return;
   
-  const shareUrl = `${window.location.origin}/share/${sessionId.value}`;
+  if (!shareToken.value) {
+    const shared = await agentApi.shareSession(sessionId.value);
+    shareToken.value = shared.share_token || '';
+    shareMode.value = 'public';
+  }
+  const shareUrl = `${window.location.origin}/share/${sessionId.value}?token=${encodeURIComponent(shareToken.value)}`;
   
   try {
     const success = await copyToClipboard(shareUrl);

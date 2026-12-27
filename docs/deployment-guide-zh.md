@@ -111,7 +111,7 @@ docker compose -f docker-compose-release.yml up -d --pull always
 
 登录后，进入 **设置 → 模型配置**，填入你的 LLM API Key（支持 DeepSeek、OpenAI、通义千问、Kimi 等 OpenAI 兼容接口）即可开始使用。
 
-> **安全提示**：首次登录后请及时修改默认密码。
+> **安全提示**：首次登录后请及时修改默认密码。生产环境请通过 `.env` 覆盖 `MONGODB_PASSWORD`、`WEBSEARCH_API_KEY`、`TASK_SERVICE_API_KEY`、`IM_INTERNAL_TOKEN`、`BOOTSTRAP_ADMIN_PASSWORD`，且不要把 Mongo、websearch、scheduler 端口暴露到局域网。沙箱不映射到宿主机，页面和终端只通过已登录的前端入口访问。飞书绑定请使用机器人返回的绑定码；分享链接包含一次性令牌，取消分享后立即失效。
 
 ---
 
@@ -162,12 +162,12 @@ ScienceClaw 由 10 个 Docker 服务组成，启动后各服务占用以下端�
 | 服务 | 主机端口 | 说明 | 用户是否需要关注 |
 |------|---------|------|----------------|
 | **frontend** | **5173** | Web 前端界面 | **是 — 浏览器访问入口** |
-| **backend** | 12001 | 后端 API 服务 | 一般不需要直接访问 |
-| **sandbox** | 18080 | 代码执行沙箱 | 不需要 |
-| **websearch** | 8068 | 搜索/爬取服务 | 不需要 |
-| **scheduler_api** | 12002 | 任务调度 API | 不需要 |
-| **mongo** | 27014 | MongoDB 数据库 | 数据库管理时可能需要 |
-| **searxng** | 26080 | 元搜索引擎 | 不需要 |
+| **backend** | 127.0.0.1:12001 | 后端 API 服务 | 一般不需要直接访问 |
+| **sandbox** | 无（仅内部） | 代码执行沙箱 | 浏览器预览走已登录前端的 `/sandbox` 代理 |
+| **websearch** | 127.0.0.1:8068 | 搜索/爬取服务 | 不需要 |
+| **scheduler_api** | 127.0.0.1:12002 | 任务调度 API | 前端通过 `/task-service` 访问，且需要登录 |
+| **mongo** | 127.0.0.1:27014 | MongoDB 数据库 | 数据库管理时可能需要 |
+| **searxng** | 127.0.0.1:26080 | 元搜索引擎 | 不需要 |
 | **redis** | 无（仅内部） | 消息队列 | 不需要 |
 | **celery_worker** | 无（仅内部） | 异步任务执行 | 不需要 |
 | **celery_beat** | 无（仅内部） | 定时任务调度 | 不需要 |

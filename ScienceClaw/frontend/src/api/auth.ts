@@ -139,7 +139,6 @@ export interface ResetPasswordRequest {
 export interface CheckDefaultPasswordResponse {
   is_default: boolean;
   username?: string;
-  password?: string;
 }
 
 /**

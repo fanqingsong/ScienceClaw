@@ -20,6 +20,8 @@ from backend.im.system_settings import (
 from backend.im.user_binding import IMUserBindingManager
 from backend.im.user_binding_service import IMUserBindingService
 from backend.im.wechat_bridge import WeChatBridge
+from backend.config import settings
+from backend.security import constant_time_equals
 from backend.user.dependencies import User, require_user
 
 router = APIRouter(prefix="/im", tags=["im"])
@@ -259,6 +261,12 @@ async def internal_feishu_setup(body: FeishuSetupRequest, request: Request):
     if not _is_internal_ip(client_ip):
         logger.warning(f"[IM] feishu-setup rejected from non-internal IP: {client_ip}")
         raise HTTPException(status_code=403, detail="Internal network only")
+
+    expected = (getattr(settings, "im_internal_token", "") or "").strip()
+    provided = (request.headers.get("X-Internal-Token") or "").strip()
+    if not expected or not constant_time_equals(provided, expected):
+        logger.warning("[IM] feishu-setup rejected: missing or invalid internal token")
+        raise HTTPException(status_code=401, detail="Invalid or missing internal token")
 
     logger.info(f"[IM] feishu-setup from {client_ip}: app_id={body.app_id[:8]}...")
     await update_im_system_settings(UpdateIMSystemSettingsRequest(

@@ -1,6 +1,6 @@
 import { apiClient, ApiResponse, createSSEConnection, SSECallbacks } from './client';
 import type { FileInfo } from './file';
-import { ListSessionItem, SessionStatus, GetSessionResponse, SkillItem, ExternalSkillItem, ExternalToolItem, HubSkillSearchResponse, HubSkillPreview } from '../types/response';
+import { ListSessionItem, GetSessionResponse, ExternalSkillItem, ExternalToolItem, HubSkillSearchResponse, HubSkillPreview } from '../types/response';
 
 // Re-export or alias if needed for backward compatibility, 
 // but prefer using types from response.ts to ensure consistency.
@@ -70,8 +70,14 @@ export async function stopSession(sessionId: string): Promise<void> {
   await apiClient.post(`/sessions/${sessionId}/stop`);
 }
 
-export async function shareSession(sessionId: string): Promise<{session_id: string, is_shared: boolean}> {
-  const response = await apiClient.post<ApiResponse<{session_id: string, is_shared: boolean}>>(`/sessions/${sessionId}/share`);
+function currentShareToken(explicitToken?: string): string {
+  if (explicitToken) return explicitToken;
+  if (typeof window === 'undefined') return '';
+  return new URLSearchParams(window.location.search).get('token') || '';
+}
+
+export async function shareSession(sessionId: string): Promise<{session_id: string, is_shared: boolean, share_token?: string | null, share_expires_at?: number | null}> {
+  const response = await apiClient.post<ApiResponse<{session_id: string, is_shared: boolean, share_token?: string | null, share_expires_at?: number | null}>>(`/sessions/${sessionId}/share`);
   return response.data.data;
 }
 
@@ -80,8 +86,10 @@ export async function unshareSession(sessionId: string): Promise<{session_id: st
   return response.data.data;
 }
 
-export async function getSharedSession(sessionId: string): Promise<SessionDetail> {
-  const response = await apiClient.get<ApiResponse<SessionDetail>>(`/sessions/shared/${sessionId}`);
+export async function getSharedSession(sessionId: string, token?: string): Promise<SessionDetail> {
+  const response = await apiClient.get<ApiResponse<SessionDetail>>(`/sessions/shared/${sessionId}`, {
+    params: { token: currentShareToken(token) },
+  });
   return response.data.data;
 }
 
@@ -90,19 +98,17 @@ export async function clearUnreadMessageCount(sessionId: string): Promise<void> 
 }
 
 // Tool Views
-export async function viewShellSession(sessionId: string, shellSessionId: string): Promise<any> {
-  const response = await apiClient.post<ApiResponse<any>>(`/sessions/${sessionId}/shell`, { session_id: shellSessionId });
-  return response.data.data;
+export async function viewShellSession(_sessionId: string, _shellSessionId: string): Promise<any> {
+  throw new Error('Live shell session API is not available');
 }
 
 export async function viewFile(sessionId: string, filePath: string): Promise<{file: string, content: string}> {
-  const response = await apiClient.post<ApiResponse<{file: string, content: string}>>(`/sessions/${sessionId}/file`, { file: filePath });
-  return response.data.data;
+  return readSandboxFile(sessionId, filePath);
 }
 
-export async function getVNCUrl(sessionId: string, expireMinutes: number = 15): Promise<{signed_url: string, expires_in: number}> {
-  const response = await apiClient.post<ApiResponse<{signed_url: string, expires_in: number}>>(`/sessions/${sessionId}/vnc/signed-url`, { expire_minutes: expireMinutes });
-  return response.data.data;
+export async function getVNCUrl(_sessionId?: string, _expireMinutes: number = 15): Promise<string> {
+  const { getSandboxVncWsUrl } = await import('@/utils/sandbox');
+  return getSandboxVncWsUrl();
 }
 
 export const getSessionFiles = async (session_id: string): Promise<FileInfo[]> => {
@@ -110,8 +116,10 @@ export const getSessionFiles = async (session_id: string): Promise<FileInfo[]> =
   return response.data.data;
 };
 
-export const getSharedSessionFiles = async (session_id: string): Promise<FileInfo[]> => {
-  const response = await apiClient.get<ApiResponse<FileInfo[]>>(`/sessions/${session_id}/share/files`);
+export const getSharedSessionFiles = async (session_id: string, token?: string): Promise<FileInfo[]> => {
+  const response = await apiClient.get<ApiResponse<FileInfo[]>>(`/sessions/shared/${session_id}/files`, {
+    params: { token: currentShareToken(token) },
+  });
   return response.data.data;
 };
 
@@ -210,9 +218,12 @@ export async function readSandboxFile(sessionId: string, path: string): Promise<
   return response.data.data;
 }
 
-export async function downloadSandboxFile(sessionId: string, path: string): Promise<Blob> {
-  const response = await apiClient.get(`/sessions/${sessionId}/sandbox-file/download`, {
-    params: { path },
+export async function downloadSandboxFile(sessionId: string, path: string, shared = false): Promise<Blob> {
+  const endpoint = shared
+    ? `/sessions/shared/${sessionId}/sandbox-file/download`
+    : `/sessions/${sessionId}/sandbox-file/download`;
+  const response = await apiClient.get(endpoint, {
+    params: shared ? { path, token: currentShareToken() } : { path },
     responseType: 'blob',
   });
   return response.data;

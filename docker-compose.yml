@@ -14,13 +14,13 @@ services:
     environment:
       TZ: Asia/Shanghai
       WEBSEARCH_URL: http://websearch:8068
+      WEBSEARCH_API_KEY: ${WEBSEARCH_API_KEY:-fdsfkjikmii}
+      IM_INTERNAL_TOKEN: ${IM_INTERNAL_TOKEN:-scienceclaw-local-internal}
     volumes:
       - ./Skills:/skills:ro
       - ./Tools:/app/Tools:ro
       - ./ScienceClaw/backend/builtin_skills:/builtin-skills:ro
       - ./workspace:/home/scienceclaw
-    ports:
-      - "18080:8080"
     restart: unless-stopped
     healthcheck:
       test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8080/v1/docs >/dev/null || exit 1"]
@@ -29,12 +29,17 @@ services:
       retries: 30
 
   mongo:
-    image: mongo:latest
+    image: mongo:7
     environment:
-      MONGO_INITDB_ROOT_USERNAME: scienceone
-      MONGO_INITDB_ROOT_PASSWORD: Yp51Bi1eEjC77sAt
+      MONGO_INITDB_ROOT_USERNAME: ${MONGODB_USER:-scienceone}
+      MONGO_INITDB_ROOT_PASSWORD: ${MONGODB_PASSWORD:-Yp51Bi1eEjC77sAt}
     ports:
-      - "27014:27017"
+      - "127.0.0.1:27014:27017"
+    healthcheck:
+      test: ["CMD-SHELL", "timeout 3 bash -c 'exec 3<>/dev/tcp/127.0.0.1/27017'"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
     volumes:
       - scienceclaw_mongo_data:/data/db
     restart: unless-stopped
@@ -42,6 +47,11 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 20
 
   # ── SearXNG 搜索引擎（websearch 服务的依赖） ──
   searxng:
@@ -53,10 +63,13 @@ services:
     volumes:
       - ./ScienceClaw/websearch/config/settings.yml:/etc/searxng/settings.yml
     ports:
-      - "26080:8080"
+      - "127.0.0.1:26080:8080"
     restart: unless-stopped
-
-  # ── 网页搜索 + 爬取服务（替代 Tavily） ──
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
   websearch:
     build:
       context: ./ScienceClaw/websearch
@@ -68,13 +81,20 @@ services:
       API_HOST: "0.0.0.0"
       API_PORT: 8068
       TZ: Asia/Shanghai
-      API_KEY: "fdsfkjikmii"
+      API_KEY: ${WEBSEARCH_API_KEY:-fdsfkjikmii}
     ports:
-      - "8068:8068"
+      - "127.0.0.1:8068:8068"
+    volumes:
+      - ./ScienceClaw/websearch:/search
     restart: unless-stopped
     depends_on:
       searxng:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8068/health', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
 
   backend:
     build:
@@ -97,26 +117,27 @@ services:
       TEMPERATURE: ${TEMPERATURE-0.7}
       MAX_TOKENS: ${MAX_TOKENS-2000}
       LOG_LEVEL: ${LOG_LEVEL-INFO}
-      FILE_DOWNLOAD_ALLOWED_PREFIXES: /tmp,/app,/home/scienceclaw
+      FILE_DOWNLOAD_ALLOWED_PREFIXES: /home/scienceclaw
       TZ: Asia/Shanghai
       AUTH_PROVIDER: local
       BOOTSTRAP_ADMIN_ENABLED: "true"
       BOOTSTRAP_ADMIN_USERNAME: admin
-      BOOTSTRAP_ADMIN_PASSWORD: admin123
+      BOOTSTRAP_ADMIN_PASSWORD: ${BOOTSTRAP_ADMIN_PASSWORD:-admin123}
       BOOTSTRAP_ADMIN_FULLNAME: Administrator
       BOOTSTRAP_ADMIN_EMAIL: admin@localhost
-      BOOTSTRAP_UPDATE_ADMIN_PASSWORD: "true"
+      BOOTSTRAP_UPDATE_ADMIN_PASSWORD: "false"
       MONGODB_HOST: mongo
       MONGODB_PORT: 27017
-      MONGODB_USER: scienceone
-      MONGODB_PASSWORD: Yp51Bi1eEjC77sAt
-      TASK_SERVICE_API_KEY: ${TASK_SERVICE_API_KEY:-}
-      WEBSEARCH_API_KEY: "fdsfkjikmii"
+      MONGODB_USER: ${MONGODB_USER:-scienceone}
+      MONGODB_PASSWORD: ${MONGODB_PASSWORD:-Yp51Bi1eEjC77sAt}
+      TASK_SERVICE_API_KEY: ${TASK_SERVICE_API_KEY:-scienceclaw-local-internal}
+      WEBSEARCH_API_KEY: ${WEBSEARCH_API_KEY:-fdsfkjikmii}
+      IM_INTERNAL_TOKEN: ${IM_INTERNAL_TOKEN:-scienceclaw-local-internal}
       # 网页搜索服务地址（Docker 内部通信）
       WEBSEARCH_BASE_URL: http://websearch:8068
       WEBSEARCH_URL: http://websearch:8068
       # 诊断模式：记录每步 LLM 调用的完整上下文，用于质量分析（设为空或删除此行关闭）
-      DIAGNOSTIC_MODE: "1"
+      DIAGNOSTIC_MODE: ${DIAGNOSTIC_MODE:-}
       IM_ENABLED: "true"
       IM_RESPONSE_TIMEOUT: 300
       IM_MAX_MESSAGE_LENGTH: 4000
@@ -124,7 +145,7 @@ services:
       LARK_APP_ID: ${LARK_APP_ID-}
       LARK_APP_SECRET: ${LARK_APP_SECRET-}
     ports:
-      - "12001:8000"
+      - "127.0.0.1:12001:8000"
     command: >
       python -m uvicorn backend.main:app --host 0.0.0.0 --port 8000 --reload --reload-dir /app/backend
     restart: unless-stopped
@@ -136,7 +157,7 @@ services:
       websearch:
         condition: service_started
     healthcheck:
-      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/api/v1/auth/status >/dev/null || exit 1"]
+      test: ["CMD-SHELL", "curl -fsS http://127.0.0.1:8000/ready >/dev/null || exit 1"]
       interval: 5s
       timeout: 5s
       retries: 30
@@ -153,17 +174,20 @@ services:
       MONGODB_HOST: mongo
       MONGODB_PORT: 27017
       MONGODB_DB: ai_agent
-      MONGODB_USER: scienceone
-      MONGODB_PASSWORD: Yp51Bi1eEjC77sAt
+      MONGODB_USER: ${MONGODB_USER:-scienceone}
+      MONGODB_PASSWORD: ${MONGODB_PASSWORD:-Yp51Bi1eEjC77sAt}
       REDIS_URL: redis://redis:6379/0
       CHAT_SERVICE_URL: http://backend:8000
-      CHAT_SERVICE_API_KEY: ${TASK_SERVICE_API_KEY:-}
+      CHAT_SERVICE_API_KEY: ${TASK_SERVICE_API_KEY:-scienceclaw-local-internal}
+      AUTH_PROVIDER: local
       DS_API_KEY: ${API_KEY:-}
       DS_URL: ${API_BASE:-https://api.deepseek.com/v1}
       DS_MODEL: ${MODEL_NAME:-deepseek-chat}
     ports:
-      - "12002:8001"
-    command: uvicorn app.main:app --host 0.0.0.0 --port 8001
+      - "127.0.0.1:12002:8001"
+    command: uvicorn app.main:app --host 0.0.0.0 --port 8001 --reload
+    volumes:
+      - ./ScienceClaw/task-service/app:/app/app
     restart: unless-stopped
     depends_on:
       mongo:
@@ -172,6 +196,11 @@ services:
         condition: service_started
       backend:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8001/ready', timeout=3)"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
 
   celery_worker:
     image: scienceclaw-task-service:local
@@ -181,12 +210,15 @@ services:
       MONGODB_HOST: mongo
       MONGODB_PORT: 27017
       MONGODB_DB: ai_agent
-      MONGODB_USER: scienceone
-      MONGODB_PASSWORD: Yp51Bi1eEjC77sAt
+      MONGODB_USER: ${MONGODB_USER:-scienceone}
+      MONGODB_PASSWORD: ${MONGODB_PASSWORD:-Yp51Bi1eEjC77sAt}
       REDIS_URL: redis://redis:6379/0
       CHAT_SERVICE_URL: http://backend:8000
-      CHAT_SERVICE_API_KEY: ${TASK_SERVICE_API_KEY:-}
+      CHAT_SERVICE_API_KEY: ${TASK_SERVICE_API_KEY:-scienceclaw-local-internal}
+      AUTH_PROVIDER: local
     command: celery -A app.celery_app worker --loglevel=info
+    volumes:
+      - ./ScienceClaw/task-service/app:/app/app
     restart: unless-stopped
     depends_on:
       scheduler_api:
@@ -195,6 +227,12 @@ services:
         condition: service_started
       backend:
         condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "celery -A app.celery_app inspect ping -t 8 >/dev/null"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 20s
 
   celery_beat:
     image: scienceclaw-task-service:local
@@ -204,16 +242,24 @@ services:
       MONGODB_HOST: mongo
       MONGODB_PORT: 27017
       MONGODB_DB: ai_agent
-      MONGODB_USER: scienceone
-      MONGODB_PASSWORD: Yp51Bi1eEjC77sAt
+      MONGODB_USER: ${MONGODB_USER:-scienceone}
+      MONGODB_PASSWORD: ${MONGODB_PASSWORD:-Yp51Bi1eEjC77sAt}
       REDIS_URL: redis://redis:6379/0
     command: celery -A app.celery_app beat --loglevel=info
+    volumes:
+      - ./ScienceClaw/task-service/app:/app/app
     restart: unless-stopped
     depends_on:
       scheduler_api:
         condition: service_started
       redis:
         condition: service_started
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import pathlib; assert any(b'beat' in p.read_bytes() for p in pathlib.Path('/proc').glob('*/cmdline'))\""]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
 
   frontend:
     image: node:20-bookworm-slim
@@ -222,6 +268,7 @@ services:
       BACKEND_URL: http://backend:8000
       # 定时任务服务：Vite 代理 /task-service 时转发到该地址（容器内使用服务名）
       TASK_SERVICE_URL: http://scheduler_api:8001
+      SANDBOX_URL: http://sandbox:8080
       # 任务执行时间展示时区，默认北京时间（与 DISPLAY_TIMEZONE 一致）
       VITE_DISPLAY_TIMEZONE: ${DISPLAY_TIMEZONE:-Asia/Shanghai}
       NPM_CONFIG_REGISTRY: https://registry.npmmirror.com
@@ -243,6 +290,12 @@ services:
         condition: service_started
       scheduler_api:
         condition: service_started
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5173').then((r)=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 40s
 
 volumes:
   scienceclaw_mongo_data:

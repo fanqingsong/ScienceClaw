@@ -6,7 +6,7 @@ from pydantic import BaseModel, Field
 
 from langchain_core.messages import SystemMessage, HumanMessage
 from backend.deepagent.engine import get_llm_model
-from backend.models import get_model_config, list_user_models
+from backend.models import get_model_config, list_user_models, user_can_access_model
 from backend.user.dependencies import require_user, User
 
 
@@ -41,6 +41,8 @@ async def _resolve_model_config(model_config_id: Optional[str], user_id: str) ->
     if model_config_id:
         mc = await get_model_config(model_config_id)
         if mc:
+            if not user_can_access_model(mc, user_id):
+                raise HTTPException(status_code=403, detail="Cannot use this model")
             return mc.model_dump()
     models = await list_user_models(user_id)
     if models:
@@ -64,6 +66,8 @@ async def optimize_prompt(
         return ApiResponse(
             data=OptimizePromptResponse(optimized_query=result.content).model_dump()
         )
+    except HTTPException:
+        raise
     except Exception as exc:
         logger.exception("optimize_prompt failed")
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="Failed to optimize prompt") from exc

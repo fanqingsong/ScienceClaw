@@ -22,7 +22,11 @@ class ScheduleParseError(Exception):
         super().__init__(message)
 
 
-async def parse_schedule_to_crontab(schedule_desc: str, model_config_id: Optional[str] = None) -> Optional[str]:
+async def parse_schedule_to_crontab(
+    schedule_desc: str,
+    model_config_id: Optional[str] = None,
+    user_id: Optional[str] = None,
+) -> Optional[str]:
     """
     调用主服务（Chat Service）的「定时描述转 crontab」接口，使用系统配置的大模型。
     若主服务返回 400 且提示未配置大模型，抛出 ScheduleParseError，由 API 层返回给用户。
@@ -40,6 +44,8 @@ async def parse_schedule_to_crontab(schedule_desc: str, model_config_id: Optiona
     payload: dict = {"schedule_desc": desc}
     if model_config_id:
         payload["model_config_id"] = model_config_id
+    if user_id:
+        payload["user_id"] = user_id
 
     try:
         async with httpx.AsyncClient(timeout=15) as client:

@@ -21,6 +21,7 @@ from backend.deepagent.engine import get_llm_model
 from backend.deepagent.runner import arun_science_task_stream
 from backend.deepagent.sessions import async_create_science_session
 from backend.mongodb.db import db
+from backend.security import require_configured_api_key
 
 router = APIRouter(tags=["chat"])
 
@@ -100,11 +101,13 @@ class TaskChatRequest(BaseModel):
 
 
 async def _verify_task_api_key(x_api_key: Optional[str] = None) -> None:
-    """If TASK_SERVICE_API_KEY is set, require it in X-API-Key header."""
-    if not settings.task_service_api_key:
-        return
-    if (x_api_key or "").strip() != settings.task_service_api_key.strip():
-        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key")
+    """Require TASK_SERVICE_API_KEY on task-invoked endpoints."""
+    try:
+        require_configured_api_key(x_api_key, settings.task_service_api_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=503, detail="TASK_SERVICE_API_KEY is not configured") from exc
+    except PermissionError as exc:
+        raise HTTPException(status_code=401, detail="Invalid or missing X-API-Key") from exc
 
 
 @router.post("/chat")
@@ -123,12 +126,23 @@ async def task_chat(
     if not prompt:
         raise HTTPException(status_code=400, detail="input is required")
 
-    owner_user_id = (body.user_id or "").strip() or "task-system"
+    task_id = (body.task_id or "").strip()
+    if not task_id:
+        raise HTTPException(status_code=400, detail="task_id is required")
+    task_doc = await db.get_collection("tasks").find_one({"_id": task_id})
+    if not task_doc:
+        raise HTTPException(status_code=404, detail="Task not found")
+    owner_user_id = str(task_doc.get("user_id") or "").strip()
+    if not owner_user_id:
+        raise HTTPException(status_code=400, detail="Task owner is missing")
+    model_config_id = (body.model_config_id or task_doc.get("model_config_id") or "").strip() or None
     model_config_dict = None
-    if body.model_config_id:
-        from backend.models import get_model_config
-        mc = await get_model_config(body.model_config_id)
+    if model_config_id:
+        from backend.models import get_model_config, user_can_access_model
+        mc = await get_model_config(model_config_id)
         if mc:
+            if not user_can_access_model(mc, owner_user_id):
+                raise HTTPException(status_code=403, detail="Cannot use this model")
             model_config_dict = mc.model_dump()
     session = await async_create_science_session(
         mode="deep",
@@ -181,8 +195,6 @@ async def task_chat(
         if not (getattr(session, "title", None) or "").strip():
             title = (prompt[:50] + "…") if len(prompt) > 50 else prompt
             setattr(session, "title", title or "定时任务")
-        # 开启分享，使 /share/{session_id} 可访问，执行详情里的「查看」链接与对话页分享按钮一致
-        setattr(session, "is_shared", True)
         await session.save()
         if error_msg:
             return {"chat_id": chat_id, "output": "", "error": error_msg}
@@ -196,7 +208,6 @@ async def task_chat(
         setattr(session, "latest_message_at", _now_ts())
         if not (getattr(session, "title", None) or "").strip():
             setattr(session, "title", "定时任务")
-        setattr(session, "is_shared", True)
         await session.save()
         return {"chat_id": chat_id, "output": "", "error": str(exc)}
 
@@ -206,6 +217,7 @@ async def task_chat(
 class ParseScheduleRequest(BaseModel):
     schedule_desc: str = Field(..., description="自然语言定时描述")
     model_config_id: Optional[str] = Field(default=None, description="Model config ID to use for parsing")
+    user_id: Optional[str] = Field(default=None, description="Owner user_id for model access checks")
 
 
 async def _resolve_any_model_config() -> Optional[dict]:
@@ -218,7 +230,7 @@ async def _resolve_any_model_config() -> Optional[dict]:
     if (getattr(settings, "model_ds_api_key", None) or "").strip():
         return {"_use_default": True}
     doc = await db.get_collection("models").find_one(
-        {"is_active": True, "api_key": {"$nin": ["", None]}},
+        {"is_system": True, "is_active": True, "api_key": {"$nin": ["", None]}},
         sort=[("created_at", -1)],
     )
     if doc:
@@ -256,9 +268,12 @@ async def parse_schedule(
         )
     llm_config = None
     if body.model_config_id:
-        from backend.models import get_model_config
+        from backend.models import get_model_config, user_can_access_model
         mc = await get_model_config(body.model_config_id)
+        owner_user_id = (body.user_id or "").strip()
         if mc:
+            if not owner_user_id or not user_can_access_model(mc, owner_user_id):
+                raise HTTPException(status_code=403, detail="Cannot use this model")
             llm_config = mc.model_dump()
     if llm_config is None:
         model_cfg = await _resolve_any_model_config()

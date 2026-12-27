@@ -190,7 +190,7 @@
                   :class="tool.blocked ? 'text-amber-500 bg-amber-50 dark:bg-amber-900/20' : 'text-[var(--text-tertiary)] hover:bg-gray-100 dark:hover:bg-gray-800'">
                   <EyeOff v-if="tool.blocked" :size="13" /><Eye v-else :size="13" />
                 </button>
-                <button @click.stop="confirmDeleteTool(tool)" class="p-1.5 rounded-lg text-[var(--text-tertiary)] hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20 transition-colors">
+                <button v-if="isAdmin" @click.stop="confirmDeleteTool(tool)" class="p-1.5 rounded-lg text-[var(--text-tertiary)] hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20 transition-colors">
                   <Trash2 :size="13" />
                 </button>
               </div>
@@ -235,15 +235,17 @@
 
 <script setup lang="ts">
 import { ref, computed, onMounted, watch } from 'vue';
-import { Search, Eye, EyeOff, Trash2, Box, FileCode } from 'lucide-vue-next';
+import { Search, Eye, EyeOff, Trash2, Box } from 'lucide-vue-next';
 import { getTools, blockTool, deleteTool as apiDeleteTool } from '../api/agent';
 import { listTUTools, TUTool, TUCategory } from '../api/tooluniverse';
 import { ExternalToolItem } from '../types/response';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
+import { useAuth } from '../composables/useAuth';
 
 const { t, locale } = useI18n();
 const router = useRouter();
+const { isAdmin } = useAuth();
 
 const tabs = computed(() => [
   { id: 'science', label: 'Science', count: scienceToolsTotal.value },

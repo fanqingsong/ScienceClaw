@@ -6,12 +6,14 @@ from zoneinfo import ZoneInfo
 
 import shortuuid
 from croniter import croniter
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from loguru import logger
 
+from app.core.auth import TaskUser, can_access_doc, owner_filter, require_user
 from app.core.config import settings
 from app.core.db import db
+from app.core.url_safety import validate_webhook_url
 from app.models.task import (
     TaskCreate,
     TaskOut,
@@ -69,13 +71,13 @@ class ValidateScheduleBody(BaseModel):
 
 
 @router.post("/validate-schedule")
-async def validate_schedule(body: ValidateScheduleBody) -> dict:
+async def validate_schedule(body: ValidateScheduleBody, _: TaskUser = Depends(require_user)) -> dict:
     """Validate schedule description and return crontab + next run time."""
     desc = (body.schedule_desc or "").strip()
     if not desc:
         raise HTTPException(status_code=400, detail="schedule_desc is required")
     try:
-        crontab = await parse_schedule_to_crontab(desc, model_config_id=body.model_config_id)
+        crontab = await parse_schedule_to_crontab(desc, model_config_id=body.model_config_id, user_id=_.id)
     except ScheduleParseError as e:
         detail = {"message": e.message, "suggestions": e.suggestions} if e.suggestions else e.message
         raise HTTPException(status_code=400, detail=detail)
@@ -99,26 +101,36 @@ async def validate_schedule(body: ValidateScheduleBody) -> dict:
 
 
 @router.post("/verify-webhook")
-async def verify_webhook(body: VerifyWebhookBody) -> dict:
+async def verify_webhook(body: VerifyWebhookBody, _: TaskUser = Depends(require_user)) -> dict:
     """Send a test message to the given Feishu webhook URL."""
-    ok, message = await send_webhook_test(body.webhook_url, (body.task_name or "").strip())
+    try:
+        webhook_url = validate_webhook_url(body.webhook_url)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    ok, message = await send_webhook_test(webhook_url, (body.task_name or "").strip())
     if not ok:
         raise HTTPException(status_code=400, detail=message)
     return {"success": True, "message": message}
 
 
 @router.post("", response_model=TaskOut)
-async def create_task(body: TaskCreate) -> TaskOut:
+async def create_task(body: TaskCreate, current_user: TaskUser = Depends(require_user)) -> TaskOut:
     """Create a new scheduled task. Converts schedule_desc to crontab if needed."""
     crontab = body.crontab
     if not crontab and body.schedule_desc:
         try:
-            crontab = await parse_schedule_to_crontab(body.schedule_desc, model_config_id=body.model_config_id)
+            crontab = await parse_schedule_to_crontab(body.schedule_desc, model_config_id=body.model_config_id, user_id=current_user.id)
         except ScheduleParseError as e:
             detail = {"message": e.message, "suggestions": e.suggestions} if e.suggestions else e.message
             raise HTTPException(status_code=400, detail=detail)
         if not crontab:
             raise HTTPException(status_code=400, detail="Could not parse schedule description to crontab")
+    webhook = body.webhook
+    if webhook:
+        try:
+            webhook = validate_webhook_url(webhook)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
     now = datetime.now(timezone.utc)
     task_id = shortuuid.uuid()
     doc: Dict[str, Any] = {
@@ -127,12 +139,12 @@ async def create_task(body: TaskCreate) -> TaskOut:
         "prompt": body.prompt,
         "schedule_desc": body.schedule_desc,
         "crontab": crontab or "",
-        "webhook": body.webhook,
+        "webhook": webhook,
         "webhook_ids": body.webhook_ids or [],
         "event_config": body.event_config or [],
         "model_config_id": (body.model_config_id or "").strip() or None,
         "status": body.status or "enabled",
-        "user_id": (body.user_id or "").strip() or None,
+        "user_id": current_user.id,
         "created_at": now,
         "updated_at": now,
     }
@@ -142,9 +154,9 @@ async def create_task(body: TaskCreate) -> TaskOut:
 
 
 @router.get("", response_model=List[TaskOut])
-async def list_tasks() -> List[TaskOut]:
+async def list_tasks(current_user: TaskUser = Depends(require_user)) -> List[TaskOut]:
     """List all tasks with stats: next_run, total_runs, success_rate, recent_runs."""
-    cursor = db.get_collection("tasks").find({}).sort("created_at", -1)
+    cursor = db.get_collection("tasks").find(owner_filter(current_user)).sort("created_at", -1)
     runs_coll = db.get_collection("task_runs")
     webhooks_coll = db.get_collection("webhooks")
     valid_wh_ids: set | None = None
@@ -172,19 +184,19 @@ async def list_tasks() -> List[TaskOut]:
 
 
 @router.get("/{task_id}", response_model=TaskOut)
-async def get_task(task_id: str) -> TaskOut:
+async def get_task(task_id: str, current_user: TaskUser = Depends(require_user)) -> TaskOut:
     """Get a task by id."""
     doc = await db.get_collection("tasks").find_one({"_id": task_id})
-    if not doc:
+    if not doc or not can_access_doc(current_user, doc):
         raise HTTPException(status_code=404, detail="Task not found")
     return task_doc_to_out(doc)
 
 
 @router.put("/{task_id}", response_model=TaskOut)
-async def update_task(task_id: str, body: TaskUpdate) -> TaskOut:
+async def update_task(task_id: str, body: TaskUpdate, current_user: TaskUser = Depends(require_user)) -> TaskOut:
     """Update a task."""
     doc = await db.get_collection("tasks").find_one({"_id": task_id})
-    if not doc:
+    if not doc or not can_access_doc(current_user, doc):
         raise HTTPException(status_code=404, detail="Task not found")
     now = datetime.now(timezone.utc)
     update: Dict[str, Any] = {"updated_at": now}
@@ -199,7 +211,7 @@ async def update_task(task_id: str, body: TaskUpdate) -> TaskOut:
         else:
             try:
                 mid = body.model_config_id or doc.get("model_config_id")
-                crontab = await parse_schedule_to_crontab(body.schedule_desc, model_config_id=mid)
+                crontab = await parse_schedule_to_crontab(body.schedule_desc, model_config_id=mid, user_id=current_user.id)
                 if crontab:
                     update["crontab"] = crontab
             except ScheduleParseError as e:
@@ -208,7 +220,13 @@ async def update_task(task_id: str, body: TaskUpdate) -> TaskOut:
     elif body.crontab is not None:
         update["crontab"] = body.crontab
     if body.webhook is not None:
-        update["webhook"] = body.webhook
+        if body.webhook:
+            try:
+                update["webhook"] = validate_webhook_url(body.webhook)
+            except ValueError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
+        else:
+            update["webhook"] = body.webhook
     if body.webhook_ids is not None:
         update["webhook_ids"] = body.webhook_ids
     if body.event_config is not None:
@@ -217,16 +235,17 @@ async def update_task(task_id: str, body: TaskUpdate) -> TaskOut:
         update["model_config_id"] = (body.model_config_id or "").strip() or None
     if body.status is not None:
         update["status"] = body.status
-    if body.user_id is not None:
-        update["user_id"] = (body.user_id or "").strip() or None
     await db.get_collection("tasks").update_one({"_id": task_id}, {"$set": update})
     doc = await db.get_collection("tasks").find_one({"_id": task_id})
     return task_doc_to_out(doc)
 
 
 @router.delete("/{task_id}")
-async def delete_task(task_id: str) -> None:
+async def delete_task(task_id: str, current_user: TaskUser = Depends(require_user)) -> None:
     """Delete a task."""
+    doc = await db.get_collection("tasks").find_one({"_id": task_id})
+    if not doc or not can_access_doc(current_user, doc):
+        raise HTTPException(status_code=404, detail="Task not found")
     res = await db.get_collection("tasks").delete_one({"_id": task_id})
     if res.deleted_count == 0:
         raise HTTPException(status_code=404, detail="Task not found")
@@ -238,8 +257,12 @@ async def list_task_runs(
     task_id: str,
     limit: int = 20,
     offset: int = 0,
+    current_user: TaskUser = Depends(require_user),
 ) -> TaskRunsPage:
     """Get execution history for a task with pagination. Default 20 per page."""
+    task_doc = await db.get_collection("tasks").find_one({"_id": task_id})
+    if not task_doc or not can_access_doc(current_user, task_doc):
+        raise HTTPException(status_code=404, detail="Task not found")
     limit = max(1, min(100, limit))
     offset = max(0, offset)
     coll = db.get_collection("task_runs")

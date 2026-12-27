@@ -20,6 +20,8 @@ class Settings(BaseSettings):
     session_max_age: int = int(os.environ.get("SESSION_MAX_AGE", str(3600 * 24 * 7)))
 
     auth_provider: str = os.environ.get("AUTH_PROVIDER", "local")
+    registration_enabled: bool = os.environ.get("REGISTRATION_ENABLED", "true").lower() == "true"
+    im_internal_token: str = os.environ.get("IM_INTERNAL_TOKEN", "")
 
     bootstrap_admin_enabled: bool = os.environ.get("BOOTSTRAP_ADMIN_ENABLED", "true").lower() == "true"
     bootstrap_admin_username: str = os.environ.get("BOOTSTRAP_ADMIN_USERNAME", "admin")

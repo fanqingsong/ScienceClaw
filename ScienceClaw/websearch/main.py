@@ -27,6 +27,11 @@ app.include_router(search_router)
 app.include_router(crawler_router)
 
 
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
 @app.on_event("startup")
 async def startup_event():
     """

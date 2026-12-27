@@ -22,8 +22,7 @@
       <div class="status-dot flex-shrink-0 w-1.5 h-1.5 rounded-full mt-1.5 transition-colors duration-200"
         :class="{
           'bg-blue-500': isCurrentSession,
-          'bg-amber-400': isRunning,
-          'bg-amber-400': session.pinned && !isRunning,
+          'bg-amber-400': isRunning || (session.pinned && !isRunning),
           'bg-gray-300 dark:bg-gray-600': !isCurrentSession && !isRunning && !session.pinned
         }">
       </div>
@@ -134,7 +133,7 @@
 
 <script setup lang="ts">
 import { Pencil, Pin, Trash2, Globe } from 'lucide-vue-next';
-import { computed, ref, nextTick, watch } from 'vue';
+import { computed, ref, nextTick } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import { useCustomTime } from '../composables/useTime';
@@ -189,7 +188,38 @@ const isRunning = computed(() => {
   return props.session.status === SessionStatus.RUNNING || props.session.status === SessionStatus.PENDING;
 });
 
+const handleTouchStart = (event: TouchEvent) => {
+  const touch = event.touches[0];
+  touchStartX.value = touch.clientX;
+  touchStartY.value = touch.clientY;
+  isSwiping.value = false;
+};
+
+const handleTouchMove = (event: TouchEvent) => {
+  const touch = event.touches[0];
+  const dx = touch.clientX - touchStartX.value;
+  const dy = touch.clientY - touchStartY.value;
+  if (Math.abs(dy) > Math.abs(dx)) {
+    return;
+  }
+  if (dx < -SWIPE_THRESHOLD) {
+    isSwiping.value = true;
+  }
+  swipeOffset.value = Math.min(0, Math.max(dx, -DELETE_THRESHOLD - 20));
+};
+
+const handleTouchEnd = () => {
+  if (swipeOffset.value <= -DELETE_THRESHOLD) {
+    handleDeleteClick();
+  }
+  swipeOffset.value = 0;
+  isSwiping.value = false;
+};
+
 const handleSessionClick = () => {
+  if (isSwiping.value) {
+    return;
+  }
   router.push(`/chat/${props.session.session_id}`);
 
   // Auto close left panel on mobile/tablet

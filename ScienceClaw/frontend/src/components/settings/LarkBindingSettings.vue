@@ -18,13 +18,13 @@
     </div>
 
     <div class="p-4 rounded-xl bg-gray-50/80 dark:bg-gray-800/50 border border-gray-100 dark:border-gray-700/50">
-      <label class="text-sm font-semibold text-gray-700 dark:text-gray-200">飞书用户 ID（open_id / 配对命令）</label>
+      <label class="text-sm font-semibold text-gray-700 dark:text-gray-200">飞书绑定码</label>
       <input
         v-model="larkUserId"
-        placeholder="例如：ou_xxx 或 /bind_lark ou_xxx"
+        placeholder="例如：a1b2c3d4"
         class="mt-2 w-full h-10 rounded-xl bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 px-3 text-sm text-gray-800 dark:text-gray-100 focus:outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-300 dark:focus:border-blue-600" />
       <p class="mt-2 text-xs text-gray-500 dark:text-gray-400">
-        可直接粘贴机器人返回的 <code>/bind_lark ou_xxx</code> 配对命令，或只粘贴 open_id。
+        先在飞书里给机器人发一条消息，再把机器人返回的 8 位绑定码粘贴到这里。绑定码 10 分钟内有效。
       </p>
       <div class="mt-3 flex gap-2">
         <button
@@ -64,7 +64,7 @@ import { computed, onMounted, ref } from 'vue';
 import { bindLarkAccount, getLarkBindingStatus, unbindLarkAccount, type LarkBindingStatus } from '../../api/im';
 import { showErrorToast, showSuccessToast } from '../../utils/toast';
 
-const emit = defineEmits<{
+defineEmits<{
   back: []
 }>();
 
@@ -90,8 +90,8 @@ const handleRefresh = async () => {
   loading.value = true;
   try {
     status.value = await getLarkBindingStatus();
-    if (status.value.bound && status.value.platform_user_id) {
-      larkUserId.value = status.value.platform_user_id;
+    if (status.value.bound) {
+      larkUserId.value = '';
     }
   } catch (error: any) {
     showErrorToast(error?.response?.data?.msg || error?.message || '获取绑定状态失败');
@@ -103,7 +103,7 @@ const handleRefresh = async () => {
 const handleBind = async () => {
   const userId = larkUserId.value.trim();
   if (!userId) {
-    showErrorToast('请先输入飞书用户 ID');
+    showErrorToast('请先输入飞书绑定码');
     return;
   }
   loading.value = true;

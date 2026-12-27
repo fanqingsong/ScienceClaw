@@ -1,8 +1,8 @@
 import type { FileInfo } from '../api/file';
 
 export type AgentSSEEvent = {
-  event: 'tool' | 'step' | 'message' | 'error' | 'done' | 'title' | 'wait' | 'plan' | 'attachments' | 'thinking';
-  data: ToolEventData | StepEventData | MessageEventData | ErrorEventData | DoneEventData | TitleEventData | WaitEventData | PlanEventData | ThinkingEventData;
+  event: 'tool' | 'step' | 'message' | 'error' | 'done' | 'title' | 'wait' | 'plan' | 'attachments' | 'thinking' | 'message_chunk' | 'message_chunk_done' | 'skill_save_prompt' | 'tool_save_prompt';
+  data: ToolEventData | StepEventData | MessageEventData | ErrorEventData | DoneEventData | TitleEventData | WaitEventData | PlanEventData | ThinkingEventData | Record<string, any>;
 }
 
 export interface BaseEventData {
@@ -32,7 +32,7 @@ export interface ToolEventData extends BaseEventData {
 }
 
 export interface StepEventData extends BaseEventData {
-  status: "pending" | "running" | "completed" | "failed"
+  status: "pending" | "running" | "in_progress" | "completed" | "failed"
   id: string
   description: string
   tools?: ToolEventData[]

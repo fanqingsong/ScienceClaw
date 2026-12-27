@@ -139,16 +139,14 @@
 
 <script setup lang="ts">
 import { Message, MessageContent, AttachmentsContent } from '../types/message';
-import ToolUse from './ToolUse.vue';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import hljs from 'highlight.js';
 import katex from 'katex';
-import mermaid from 'mermaid';
 import { CheckIcon, ThumbsUpIcon, ThumbsDownIcon, CopyIcon, ClockIcon, WrenchIcon, ArrowDownIcon, ArrowUpIcon, FolderOpen } from 'lucide-vue-next';
 import PdfIcon from './icons/PdfIcon.vue';
 import { computed, ref, onMounted, nextTick, watch } from 'vue';
-import { ToolContent, StepContent } from '../types/message';
+import { ToolContent } from '../types/message';
 import { useRelativeTime } from '../composables/useTime';
 import AttachmentsMessage from './AttachmentsMessage.vue';
 import ImageViewer from './ImageViewer.vue';
@@ -175,22 +173,17 @@ let mermaidCounter = 0;
 /**
  * 初始化 Mermaid（延迟初始化，只在需要时执行）
  */
-function initMermaid() {
-  if (mermaidInitialized) {
-    console.log('[Mermaid] Already initialized');
-    return;
-  }
-
-  console.log('[Mermaid] Initializing...');
-  try {
+async function getMermaid() {
+  const mermaid = (await import('mermaid')).default;
+  if (!mermaidInitialized) {
     mermaid.initialize({
       startOnLoad: false,
       theme: 'dark',
-      securityLevel: 'loose',
+      securityLevel: 'strict',
       fontFamily: 'inherit',
       flowchart: {
         useMaxWidth: true,
-        htmlLabels: true,
+        htmlLabels: false,
         curve: 'basis'
       },
       sequence: {
@@ -203,10 +196,8 @@ function initMermaid() {
       }
     });
     mermaidInitialized = true;
-    console.log('[Mermaid] Initialized successfully');
-  } catch (e) {
-    console.error('[Mermaid] Initialization failed:', e);
   }
+  return mermaid;
 }
 
 /**
@@ -437,9 +428,9 @@ renderer.code = function(token: { text: string; lang?: string } | string, langua
 // 自定义链接渲染 - 在新标签页打开外部链接
 // marked.js v15+ 使用 token 对象，兼容新旧 API
 renderer.link = function(token: { href: string; title?: string | null; text: string } | string, title?: string | null, text?: string) {
-  let href: string;
-  let linkTitle: string | null | undefined;
-  let linkText: string;
+  let href = '#';
+  let linkTitle: string | null | undefined = null;
+  let linkText = '';
 
   try {
     if (typeof token === 'object' && token !== null) {
@@ -502,10 +493,6 @@ const emit = defineEmits<{
   (e: 'convertToPdf'): void;
 }>();
 
-const handleToolClick = (tool: ToolContent) => {
-  emit('toolClick', tool);
-};
-
 // Feedback state
 const feedback = ref<'like' | 'dislike' | null>(null);
 const isCopied = ref(false);
@@ -539,7 +526,7 @@ const handleConvertToPdf = () => {
 
 // 本轮文件
 const roundFiles = computed(() => messageContent.value.round_files || []);
-const { showRoundFilesPanel, showFileListPanel } = useFilePanel();
+const { showFileListPanel } = useFilePanel();
 
 // 处理 Markdown 内容区域的点击事件（图片 Lightbox + 代码块全屏）
 const handleMarkdownClick = (event: MouseEvent) => {
@@ -592,9 +579,7 @@ const formatTokenCount = (count: number): string => {
 };
 
 // For backward compatibility
-const stepContent = computed(() => props.message.content as StepContent);
 const messageContent = computed(() => props.message.content as MessageContent);
-const toolContent = computed(() => props.message.content as ToolContent);
 const attachmentsContent = computed(() => props.message.content as AttachmentsContent);
 
 const { relativeTime } = useRelativeTime();
@@ -621,7 +606,6 @@ const renderMarkdown = (text: string): string => {
   if (typeof text !== 'string') return '';
 
   const logPrefix = '[Markdown]';
-  const startTime = performance.now();
 
   try {
     // 步骤1：格式化 Markdown
@@ -671,7 +655,7 @@ const renderMermaidDiagrams = async () => {
   }
 
   // 确保 Mermaid 已初始化
-  initMermaid();
+  await getMermaid();
 
   const mermaidWrappers = markdownRef.value.querySelectorAll('.mermaid-wrapper');
   if (mermaidWrappers.length === 0) {
@@ -706,9 +690,11 @@ const renderMermaidDiagrams = async () => {
     try {
       const startTime = performance.now();
       // 使用 mermaid.render 渲染
+      const mermaid = await getMermaid();
       const { svg } = await mermaid.render(`mermaid-svg-${Date.now()}-${i}`, code);
-      mermaidCache.set(code, svg);
-      contentEl.innerHTML = svg;
+      const safeSvg = DOMPurify.sanitize(svg, { USE_PROFILES: { svg: true, svgFilters: true } });
+      mermaidCache.set(code, safeSvg);
+      contentEl.innerHTML = safeSvg;
       if (loadingEl) loadingEl.style.display = 'none';
       contentEl.style.display = 'block';
       const elapsed = (performance.now() - startTime).toFixed(2);
@@ -723,8 +709,10 @@ const renderMermaidDiagrams = async () => {
             </svg>
             <span>图表渲染失败</span>
           </div>
-          <pre class="mermaid-raw-code">${code}</pre>
+          <pre class="mermaid-raw-code"></pre>
         `;
+        const rawEl = loadingEl.querySelector('.mermaid-raw-code');
+        if (rawEl) rawEl.textContent = code;
       }
     }
   }

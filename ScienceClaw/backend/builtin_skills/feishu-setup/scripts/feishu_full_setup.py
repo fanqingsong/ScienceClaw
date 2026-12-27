@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import time
@@ -142,10 +143,14 @@ def wait_for_login(auto_script: Path, timeout_seconds: int, interval_seconds: in
 
 def configure_backend(backend_url: str, app_id: str, app_secret: str, timeout_seconds: int) -> dict[str, Any]:
     body = json.dumps({"app_id": app_id, "app_secret": app_secret}).encode("utf-8")
+    headers = {"Content-Type": "application/json"}
+    internal_token = (os.environ.get("IM_INTERNAL_TOKEN") or "").strip()
+    if internal_token:
+        headers["X-Internal-Token"] = internal_token
     req = request.Request(
         backend_url,
         data=body,
-        headers={"Content-Type": "application/json"},
+        headers=headers,
         method="POST",
     )
     try:

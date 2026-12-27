@@ -145,6 +145,12 @@ def check_due_tasks() -> None:
         try:
             if croniter.match(crontab_str, now):
                 task_id = doc["_id"]
+                already_running = db.task_runs.find_one(
+                    {"task_id": task_id, "status": {"$in": ["pending", "running"]}}
+                )
+                if already_running:
+                    logger.info(f"Skip overlapping run for task {task_id}")
+                    continue
                 app.send_task("app.tasks.run_task", args=[task_id])
                 logger.info(f"Dispatched run_task for {task_id}")
         except Exception as e:

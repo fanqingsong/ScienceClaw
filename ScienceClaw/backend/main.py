@@ -82,6 +82,15 @@ def create_app() -> FastAPI:
         allow_headers=["*"],
     )
 
+    @app.middleware("http")
+    async def add_request_id(request, call_next):
+        import uuid
+        request_id = request.headers.get("X-Request-ID") or uuid.uuid4().hex
+        with logger.contextualize(request_id=request_id):
+            response = await call_next(request)
+        response.headers["X-Request-ID"] = request_id
+        return response
+
     @app.get("/health")
     async def health():
         return {"status": "ok"}
@@ -93,9 +102,10 @@ def create_app() -> FastAPI:
             return {"status": "ready", "mongodb": "ok"}
         except Exception as exc:
             from fastapi.responses import JSONResponse
+            logger.error(f"Readiness check failed: {exc}")
             return JSONResponse(
                 status_code=503,
-                content={"status": "not_ready", "mongodb": str(exc)},
+                content={"status": "not_ready", "mongodb": "unavailable"},
             )
 
     app.include_router(auth_router, prefix="/api/v1")

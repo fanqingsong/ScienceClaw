@@ -55,6 +55,13 @@ const shellSessionId = computed(() => {
   return '';
 });
 
+const escapeHtml = (text: string): string => {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+};
+
 const updateShellContent = (console: any) => {
   if (!console) return;
   
@@ -69,9 +76,13 @@ const updateShellContent = (console: any) => {
         const cmd = `python ${script} ${args}`.trim();
         const ps1 = "$";
         // Construct a shell-like display
-        displayContent = `<span style="color: rgb(0, 187, 0);">${ps1}</span><span> ${cmd}</span>\n${console}`;
+        displayContent = `<span style="color: rgb(0, 187, 0);">${escapeHtml(ps1)}</span><span> ${escapeHtml(cmd)}</span>\n${escapeHtml(console)}`;
     }
     
+    if (typeof console === 'string' && props.toolContent.name !== 'run_python_script' && props.toolContent.function !== 'run_python_script') {
+      displayContent = escapeHtml(console);
+    }
+
     if (shell.value !== displayContent) {
       shell.value = displayContent;
     }
@@ -80,20 +91,13 @@ const updateShellContent = (console: any) => {
 
   let newShell = '';
   for (const e of console) {
-    newShell += `<span style="color: rgb(0, 187, 0);">${e.ps1}</span><span> ${e.command}</span>\n`;
-    newShell += `<span>${e.output}</span>\n`;
+    newShell += `<span style="color: rgb(0, 187, 0);">${escapeHtml(String(e.ps1 || ''))}</span><span> ${escapeHtml(String(e.command || ''))}</span>\n`;
+    newShell += `<span>${escapeHtml(String(e.output || ''))}</span>\n`;
   }
   if (newShell !== shell.value) {
     shell.value = newShell;
   }
 }
-
-const escapeHtml = (text: string): string => {
-  return text
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;');
-};
 
 // Function to load Shell session content
 const loadShellContent = async () => {

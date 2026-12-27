@@ -317,7 +317,7 @@ ScienceClaw/
 
 ```bash
 # 首次启动（普通用户推荐）—— 直接拉取预构建镜像，无需本地编译
-docker compose -f docker-compose-release.yaml up -d
+docker compose -f docker-compose-release.yml up -d
 
 # 首次启动（开发者）—— 从源码构建并启动所有服务
 docker compose up -d --build

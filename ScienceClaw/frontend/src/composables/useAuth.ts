@@ -1,4 +1,4 @@
-import { ref, computed, onMounted } from 'vue'
+import { ref, computed } from 'vue'
 import { 
   login as apiLogin, 
   register as apiRegister, 
@@ -25,6 +25,7 @@ const currentUser = ref<User | null>(null)
 const isAuthenticated = ref<boolean>(false)
 const isLoading = ref<boolean>(false)
 const authError = ref<string | null>(null)
+let logoutListenerBound = false
 
 export function useAuth() {
   /**
@@ -215,12 +216,13 @@ export function useAuth() {
     authError.value = null
   }
 
-  // Listen for logout events from token refresh interceptor
-  onMounted(() => {
+  // Bind the logout listener once for the whole app.
+  if (!logoutListenerBound && typeof window !== 'undefined') {
+    logoutListenerBound = true
     window.addEventListener('auth:logout', () => {
-      logout(true) // Silent logout
+      logout(true)
     })
-  })
+  }
 
   // Auto-initialize auth state when composable is first used
   if (!isAuthenticated.value && !isLoading.value) {

@@ -1,14 +1,12 @@
 /**
  * Sandbox URL utilities.
  *
- * The agent-infra/sandbox container exposes port 8080 internally,
- * mapped to 18080 on the host via docker-compose.
+ * The sandbox container exposes port 8080 on the Compose network.
+ * Browser traffic reaches it only through the authenticated frontend `/sandbox` proxy.
  */
 
-const SANDBOX_PORT = 18080;
-
 export function getSandboxBaseUrl(): string {
-  return `${window.location.protocol}//${window.location.hostname}:${SANDBOX_PORT}`;
+  return `${window.location.origin}/sandbox`;
 }
 
 export function getSandboxVncUrl(): string {
@@ -17,7 +15,12 @@ export function getSandboxVncUrl(): string {
 
 export function getSandboxTerminalWsUrl(): string {
   const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-  return `${proto}//${window.location.hostname}:${SANDBOX_PORT}/v1/shell/ws`;
+  return `${proto}//${window.location.host}/sandbox/v1/shell/ws`;
+}
+
+export function getSandboxVncWsUrl(): string {
+  const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+  return `${proto}//${window.location.host}/sandbox/vnc/websockify`;
 }
 
 export function getSandboxScreenshotUrl(): string {

@@ -136,6 +136,7 @@
                                                         <Eye v-else :size="14" />
                                                     </button>
                                                     <button 
+                                                        v-if="isAdmin"
                                                         @click.stop="confirmDeleteSkill(skill)"
                                                         class="p-1.5 rounded-md text-[var(--text-tertiary)] hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20 transition-colors"
                                                         :title="t('Delete skill')"
@@ -280,6 +281,7 @@ import type { ModelConfig } from '../api/models';
 import type { ExternalSkillItem } from '../types/response';
 import { optimizePrompt, getSkills, blockSkill, deleteSkill as apiDeleteSkill } from '../api/agent';
 import { useTextareaAutosize } from '@vueuse/core';
+import { useAuth } from '../composables/useAuth';
 
 const props = defineProps<{
     modelValue: string;
@@ -302,6 +304,7 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const { isAdmin } = useAuth();
 const { textarea, input } = useTextareaAutosize();
 
 watch(() => props.modelValue, (newVal) => {

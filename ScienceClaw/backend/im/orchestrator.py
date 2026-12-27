@@ -118,7 +118,7 @@ class IMServiceOrchestrator:
                     f"[IM] no binding found: platform={message.platform.value}, "
                     f"user={message.user.platform_user_id or '-'}, message_id={message.message_id}"
                 )
-                response = self._create_binding_guide(
+                response = await self._create_binding_guide(
                     platform=message.platform,
                     platform_user_id=message.user.platform_user_id,
                 )
@@ -774,19 +774,22 @@ class IMServiceOrchestrator:
             "failed": "❌",
         }.get(status, "⏳")
 
-    def _create_binding_guide(self, platform: IMPlatform, platform_user_id: str) -> IMResponse:
+    async def _create_binding_guide(self, platform: IMPlatform, platform_user_id: str) -> IMResponse:
         platform_name = {
             IMPlatform.LARK: "飞书",
             IMPlatform.WECOM: "企业微信",
             IMPlatform.DINGTALK: "钉钉",
             IMPlatform.SLACK: "Slack",
         }.get(platform, platform.value)
-        pair_cmd = f"/bind_lark {platform_user_id}" if platform == IMPlatform.LARK else f"/bind_{platform.value} {platform_user_id}"
+        bind_code = ""
+        if platform == IMPlatform.LARK and platform_user_id:
+            from backend.im.user_binding_service import IMUserBindingService
+            bind_code = await IMUserBindingService().issue_lark_bind_code(platform_user_id)
         content = (
             "👋 欢迎使用 ScienceClaw\n\n"
             f"当前 {platform_name} 账号未绑定，请先在 Web 端完成绑定：\n"
-            "我的 -> IM -> 飞书账号绑定 -> 粘贴下面整条配对命令，或仅输入飞书 open_id。\n\n"
-            f"你的 {platform_name} 用户ID：`{platform_user_id}`\n"
-            "绑定完成后即可在 IM 中直接对话。"
+            "我的 -> IM -> 飞书账号绑定 -> 粘贴下面的绑定码。\n\n"
+            f"绑定码：`{bind_code or platform_user_id}`\n"
+            "绑定码 10 分钟内有效。绑定完成后即可在 IM 中直接对话。"
         )
         return IMResponse(content_type="markdown", content=content)

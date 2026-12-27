@@ -315,7 +315,7 @@ ScienceClaw/
 
 ```bash
 # First launch (recommended for most users) — pull pre-built images, no local compilation
-docker compose -f docker-compose-release.yaml up -d
+docker compose -f docker-compose-release.yml up -d
 
 # First launch (for developers) — build from source and start all services
 docker compose up -d --build

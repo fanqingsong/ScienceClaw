@@ -37,7 +37,10 @@
         </div>
 
         <div class="mx-auto w-full max-w-full sm:max-w-[768px] sm:min-w-[390px] flex flex-col flex-1">
-          <div class="flex flex-col w-full gap-[12px] pb-[80px] pt-[12px] flex-1 overflow-y-auto">
+          <div v-if="loadError" class="flex flex-1 items-center justify-center text-sm text-[var(--text-tertiary)]">
+            {{ loadError }}
+          </div>
+          <div v-else class="flex flex-col w-full gap-[12px] pb-[80px] pt-[12px] flex-1 overflow-y-auto">
             <template v-for="(group, index) in groupedMessages" :key="group.id">
               <!-- Process groups: show a compact clickable indicator -->
               <div v-if="group.type === 'process'" class="flex items-center gap-2 py-1 my-1">
@@ -138,12 +141,12 @@
 
 <script setup lang="ts">
 import SimpleBar from '../components/SimpleBar.vue';
-import { ref, onMounted, onUnmounted, watch, nextTick, reactive, toRefs, computed } from 'vue';
+import { ref, onMounted, watch, nextTick, reactive, toRefs, computed } from 'vue';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import ChatMessage from '../components/ChatMessage.vue';
 import * as agentApi from '../api/agent';
-import { Message, MessageContent, ToolContent, StepContent, AttachmentsContent, ThinkingContent } from '../types/message';
+import { Message, MessageContent, ToolContent, StepContent, AttachmentsContent } from '../types/message';
 import {
   StepEventData,
   ToolEventData,
@@ -161,7 +164,6 @@ import { ArrowDown, FileSearch, Link, SkipForward, RotateCcw } from 'lucide-vue-
 import RobotAvatar from '../components/icons/RobotAvatar.vue';
 import ScienceClawLogoTextIcon from '../components/icons/ScienceClawLogoTextIcon.vue';
 import { showErrorToast, showSuccessToast } from '../utils/toast';
-import type { FileInfo } from '../api/file';
 import { useSessionFileList } from '../composables/useSessionFileList'
 import { useFilePanel } from '../composables/useFilePanel'
 import { copyToClipboard } from '../utils/dom'
@@ -226,6 +228,7 @@ const {
 } = toRefs(state);
 
 let cachedEvents: AgentSSEEvent[] = [];
+const loadError = ref('');
 
 const { groupedMessages } = useMessageGrouper(messages);
 
@@ -629,9 +632,18 @@ onMounted(async () => {
   const routeParams = router.currentRoute.value.params;
   if (routeParams.sessionId) {
     sessionId.value = String(routeParams.sessionId) as string;
-    const events = await fetchAndCacheEvents();
-    // 初始加载时立即显示所有事件，不使用延迟
-    loadEventsImmediately(events);
+    const token = String(router.currentRoute.value.query.token || '');
+    if (!token) {
+      loadError.value = 'Shared session is unavailable.';
+      return;
+    }
+    try {
+      const events = await fetchAndCacheEvents();
+      loadEventsImmediately(events);
+    } catch (error) {
+      console.error('Failed to load shared session:', error);
+      loadError.value = 'Shared session is unavailable.';
+    }
   }
 });
 
@@ -665,7 +677,8 @@ const handleFileListShow = () => {
 
 const handleCopyLink = async () => {
   if (!sessionId.value) return;
-  const shareUrl = `${window.location.origin}/share/${sessionId.value}`;
+  const token = String(router.currentRoute.value.query.token || '');
+  const shareUrl = `${window.location.origin}/share/${sessionId.value}?token=${encodeURIComponent(token)}`;
 
   try {
     const success = await copyToClipboard(shareUrl);

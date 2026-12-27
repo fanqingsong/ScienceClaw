@@ -21,6 +21,7 @@ import asyncio
 import json
 import os
 import re
+import secrets
 import time
 from datetime import datetime, timezone
 from typing import Any, Dict, List, Optional, Set
@@ -49,7 +50,8 @@ from backend.deepagent.sessions import (
     async_get_science_session,
     async_list_science_sessions,
 )
-from backend.user.dependencies import get_current_user, require_user, User
+from backend.user.dependencies import get_current_user, require_user, require_admin, User
+from backend.security import is_within_directory, share_token_matches
 from backend.models import get_model_config
 from backend.skills_hub import (
     HubError,
@@ -110,6 +112,8 @@ class GetSessionData(BaseModel):
     status: str = Field(default=SessionStatus.PENDING, description="Session status")
     events: List[Dict[str, Any]] = Field(default_factory=list, description="Session events list")
     is_shared: bool = Field(default=False, description="Whether shared")
+    share_token: Optional[str] = Field(default=None, description="Share token for public access")
+    share_expires_at: Optional[int] = Field(default=None, description="Share expiry unix timestamp")
     mode: str = Field(default="deep", description="Session mode")
     model_config_id: Optional[str] = Field(default=None, description="Model config ID")
 
@@ -688,12 +692,26 @@ async def list_sessions(current_user: User = Depends(require_user)) -> ApiRespon
     return ApiResponse(data=ListSessionData(sessions=items).model_dump())
 
 
+_SHARE_TTL_SECONDS = 30 * 24 * 3600
+
+
+def _shared_access_allowed(session, token: str | None) -> bool:
+    if not getattr(session, "is_shared", False):
+        return False
+    if not share_token_matches(getattr(session, "share_token", None), token):
+        return False
+    expires_at = int(getattr(session, "share_expires_at", 0) or 0)
+    if expires_at and expires_at < int(time.time()):
+        return False
+    return True
+
+
 @router.get("/shared/{session_id}", response_model=ApiResponse)
-async def get_shared_session(session_id: str) -> ApiResponse:
-    """获取已分享的会话（无需认证）"""
+async def get_shared_session(session_id: str, token: str = Query(default="")) -> ApiResponse:
+    """获取已分享的会话（无需认证，但必须携带分享令牌）"""
     try:
         session = await async_get_science_session(session_id)
-        if not getattr(session, "is_shared", False):
+        if not _shared_access_allowed(session, token):
             raise HTTPException(status_code=404, detail="Shared session not found")
 
         events = getattr(session, "events", []) or []
@@ -711,7 +729,121 @@ async def get_shared_session(session_id: str) -> ApiResponse:
         raise
     except Exception as exc:
         logger.exception("get_shared_session failed")
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise HTTPException(status_code=500, detail="Internal server error") from exc
+
+
+async def _require_shared_session(session_id: str, token: str | None):
+    session = await async_get_science_session(session_id)
+    if not _shared_access_allowed(session, token):
+        raise HTTPException(status_code=404, detail="Shared session not found")
+    return session
+
+
+def _collect_workspace_files(session, *, shared: bool = False) -> List[Dict[str, Any]]:
+    session_id = session.session_id
+    workspace_dir = session.vm_root_dir
+    if not workspace_dir.is_dir():
+        return []
+
+    file_list: List[Dict[str, Any]] = []
+    from urllib.parse import quote
+    share_token = quote(str(getattr(session, "share_token", "") or ""), safe="")
+    download_prefix = (
+        f"/api/v1/sessions/shared/{session_id}/sandbox-file/download?token={share_token}"
+        if shared
+        else f"/api/v1/sessions/{session_id}/sandbox-file/download"
+    )
+    for file_path in sorted(workspace_dir.rglob("*")):
+        if not file_path.is_file():
+            continue
+        abs_path = str(file_path)
+        try:
+            rel_path = str(file_path.relative_to(workspace_dir))
+        except ValueError:
+            rel_path = file_path.name
+        try:
+            stat = file_path.stat()
+            upload_date = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
+            file_size = stat.st_size
+        except OSError:
+            upload_date = datetime.now(timezone.utc).isoformat()
+            file_size = 0
+        file_list.append({
+            "file_id": abs_path,
+            "filename": file_path.name,
+            "size": file_size,
+            "upload_date": upload_date,
+            "content_type": "text/plain",
+            "file_url": (
+                f"{download_prefix}&path={abs_path}"
+                if shared
+                else f"{download_prefix}?path={abs_path}"
+            ),
+            "category": _classify_file(rel_path),
+            "metadata": {"sandbox_path": abs_path, "session_id": session_id, "shared": shared},
+        })
+    return file_list
+
+
+async def _download_session_path(session, path: str):
+    local_path = _Path(path)
+    if not is_within_directory(local_path, _Path(session.vm_root_dir)):
+        raise HTTPException(status_code=403, detail="File path not under session workspace")
+
+    if local_path.is_file():
+        return FileResponse(
+            path=str(local_path),
+            filename=local_path.name,
+            media_type="application/octet-stream",
+        )
+
+    content = await _sandbox_file_read(path)
+    if content is None:
+        raise HTTPException(status_code=404, detail="File not found")
+
+    filename = path.rsplit("/", 1)[-1] if "/" in path else path
+    from urllib.parse import quote
+    try:
+        filename.encode("ascii")
+        cd_header = f'attachment; filename="{filename}"'
+    except UnicodeEncodeError:
+        encoded = quote(filename)
+        cd_header = f"attachment; filename*=UTF-8''{encoded}"
+    return Response(
+        content=content.encode("utf-8") if isinstance(content, str) else content,
+        media_type="application/octet-stream",
+        headers={"Content-Disposition": cd_header},
+    )
+
+
+@router.get("/shared/{session_id}/files", response_model=ApiResponse)
+async def list_shared_session_files(session_id: str, token: str = Query(default="")) -> ApiResponse:
+    """List files for a shared session without authentication."""
+    try:
+        session = await _require_shared_session(session_id, token)
+        return ApiResponse(data=_collect_workspace_files(session, shared=True))
+    except ScienceSessionNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Shared session not found") from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("list_shared_session_files failed")
+        raise HTTPException(status_code=500, detail="Internal server error") from exc
+
+
+@router.get("/shared/{session_id}/sandbox-file/download")
+async def download_shared_sandbox_file(session_id: str, path: str = Query(...), token: str = Query(default="")):
+    """Download a file from a shared session without authentication."""
+    try:
+        session = await _require_shared_session(session_id, token)
+        return await _download_session_path(session, path)
+    except ScienceSessionNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Shared session not found") from exc
+    except HTTPException:
+        raise
+    except Exception as exc:
+        logger.exception("download_shared_sandbox_file failed")
+        raise HTTPException(status_code=500, detail="Internal server error") from exc
 
 
 # ═══════════════════════════════════════════════════════════════════
@@ -851,7 +983,7 @@ async def preview_skills_hub(
 @router.post("/skills/hub/install", response_model=ApiResponse)
 async def install_skills_hub(
     body: HubInstallRequest,
-    current_user: User = Depends(require_user),
+    current_user: User = Depends(require_admin),
 ) -> ApiResponse:
     """Install a GitHub skill directly into the permanent Skills directory."""
     try:
@@ -892,7 +1024,7 @@ async def toggle_block_skill(
 @router.delete("/skills/{skill_name}", response_model=ApiResponse)
 async def delete_skill(
     skill_name: str,
-    current_user: User = Depends(require_user),
+    current_user: User = Depends(require_admin),
 ) -> ApiResponse:
     """彻底删除一个外置 skill 目录。"""
     try:
@@ -901,7 +1033,7 @@ async def delete_skill(
             raise HTTPException(status_code=404, detail=f"Skill '{skill_name}' not found")
         resolved = skill_path.resolve()
         base_resolved = _Path(_EXTERNAL_SKILLS_DIR).resolve()
-        if not str(resolved).startswith(str(base_resolved)):
+        if not is_within_directory(resolved, base_resolved):
             raise HTTPException(status_code=403, detail="Invalid skill path")
         shutil.rmtree(resolved)
         col = _db.get_collection("blocked_skills")
@@ -931,7 +1063,7 @@ async def save_skill_from_session(
             raise HTTPException(status_code=403, detail="Access denied")
 
         skill_name = body.skill_name.strip()
-        if not skill_name or "/" in skill_name or "\\" in skill_name:
+        if not skill_name or "/" in skill_name or "\\" in skill_name or skill_name in {".", ".."}:
             raise HTTPException(status_code=400, detail="Invalid skill name")
 
         # Agent 可能将 skill 写在多种位置，按优先级检查
@@ -1124,7 +1256,7 @@ async def toggle_block_tool(
 @router.delete("/tools/{tool_name}", response_model=ApiResponse)
 async def delete_tool(
     tool_name: str,
-    current_user: User = Depends(require_user),
+    current_user: User = Depends(require_admin),
 ) -> ApiResponse:
     """彻底删除一个外置 tool 文件。"""
     try:
@@ -1133,7 +1265,7 @@ async def delete_tool(
             raise HTTPException(status_code=404, detail=f"Tool '{tool_name}' not found")
         resolved = tool_path.resolve()
         base_resolved = _Path(_TOOLS_DIR).resolve()
-        if not str(resolved).startswith(str(base_resolved)):
+        if not is_within_directory(resolved, base_resolved):
             raise HTTPException(status_code=403, detail="Invalid tool path")
         resolved.unlink()
         col = _db.get_collection("blocked_tools")
@@ -1255,6 +1387,9 @@ async def upload_session_file(
                 i += 1
 
         content = await file.read()
+        max_upload_bytes = int(os.environ.get("MAX_UPLOAD_BYTES", str(50 * 1024 * 1024)))
+        if len(content) > max_upload_bytes:
+            raise HTTPException(status_code=413, detail="Uploaded file is too large")
         target_path.write_bytes(content)
 
         abs_path = str(target_path)
@@ -1335,6 +1470,8 @@ async def get_session(session_id: str, current_user: User = Depends(require_user
             status=getattr(session, "status", SessionStatus.PENDING),
             events=events,
             is_shared=getattr(session, "is_shared", False),
+            share_token=getattr(session, "share_token", None) if getattr(session, "is_shared", False) else None,
+            share_expires_at=getattr(session, "share_expires_at", None) if getattr(session, "is_shared", False) else None,
             mode=getattr(session, "mode", "deep"),
             model_config_id=mc_id,
         ).model_dump())
@@ -1446,6 +1583,15 @@ async def stop_session(session_id: str, current_user: User = Depends(require_use
         session.cancel()
         setattr(session, "status", SessionStatus.COMPLETED)
         await session.save()
+        running = _agent_tasks.get(session_id)
+        if running is not None and not running.done():
+            running.cancel()
+        queue = _agent_queues.get(session_id)
+        if queue is not None:
+            try:
+                queue.put_nowait(None)
+            except Exception:
+                pass
         return ApiResponse(data={"ok": True})
     except ScienceSessionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -1549,6 +1695,16 @@ def _emit_to_sse(session_id: str, event: Dict[str, str]) -> None:
     if q is not None:
         try:
             q.put_nowait(event)
+        except _asyncio.QueueFull:
+            logger.warning("SSE queue full for session {}, dropping oldest event", session_id)
+            try:
+                q.get_nowait()
+            except Exception:
+                pass
+            try:
+                q.put_nowait(event)
+            except Exception:
+                pass
         except Exception:
             pass
 
@@ -1796,6 +1952,11 @@ async def chat_with_session(
 
     existing_task = _agent_tasks.get(session_id)
     is_reconnect = existing_task is not None and not existing_task.done()
+    if is_reconnect and (body.message or "").strip():
+        raise HTTPException(
+            status_code=409,
+            detail="Session is already running; wait for it to finish or stop it first",
+        )
 
     # Orphan detection: session DB says RUNNING but no live agent task exists
     # (happens after a server restart). Don't start a phantom agent — just
@@ -1825,7 +1986,7 @@ async def chat_with_session(
         return EventSourceResponse(_orphan_generator())
 
     # Create a fresh SSE queue for this connection
-    queue: _asyncio.Queue[Optional[Dict[str, str]]] = _asyncio.Queue()
+    queue: _asyncio.Queue[Optional[Dict[str, str]]] = _asyncio.Queue(maxsize=512)
     _agent_queues[session_id] = queue
 
     if not is_reconnect:
@@ -1882,8 +2043,15 @@ async def share_session(session_id: str, current_user: User = Depends(require_us
         if session.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="Access denied")
         session.is_shared = True
+        session.share_token = secrets.token_urlsafe(24)
+        session.share_expires_at = int(time.time()) + _SHARE_TTL_SECONDS
         await session.save()
-        return ApiResponse(data={"session_id": session_id, "is_shared": True})
+        return ApiResponse(data={
+            "session_id": session_id,
+            "is_shared": True,
+            "share_token": session.share_token,
+            "share_expires_at": session.share_expires_at,
+        })
     except ScienceSessionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except HTTPException:
@@ -1900,6 +2068,8 @@ async def unshare_session(session_id: str, current_user: User = Depends(require_
         if session.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="Access denied")
         session.is_shared = False
+        session.share_token = None
+        session.share_expires_at = 0
         await session.save()
         return ApiResponse(data={"session_id": session_id, "is_shared": False})
     except ScienceSessionNotFoundError as exc:
@@ -1939,38 +2109,7 @@ async def list_session_files(session_id: str, current_user: User = Depends(requi
         if session.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="Access denied")
 
-        workspace_dir = session.vm_root_dir
-        if not workspace_dir.is_dir():
-            return ApiResponse(data=[])
-
-        file_list: List[Dict[str, Any]] = []
-        for file_path in sorted(workspace_dir.rglob("*")):
-            if not file_path.is_file():
-                continue
-            abs_path = str(file_path)
-            try:
-                rel_path = str(file_path.relative_to(workspace_dir))
-            except ValueError:
-                rel_path = file_path.name
-            try:
-                stat = file_path.stat()
-                upload_date = datetime.fromtimestamp(stat.st_mtime, tz=timezone.utc).isoformat()
-                file_size = stat.st_size
-            except OSError:
-                upload_date = datetime.now(timezone.utc).isoformat()
-                file_size = 0
-            file_list.append({
-                "file_id": abs_path,
-                "filename": file_path.name,
-                "size": file_size,
-                "upload_date": upload_date,
-                "content_type": "text/plain",
-                "file_url": f"/api/v1/sessions/{session_id}/sandbox-file/download?path={abs_path}",
-                "category": _classify_file(rel_path),
-                "metadata": {"sandbox_path": abs_path, "session_id": session_id},
-            })
-
-        return ApiResponse(data=file_list)
+        return ApiResponse(data=_collect_workspace_files(session, shared=False))
     except ScienceSessionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except HTTPException:
@@ -1992,11 +2131,10 @@ async def read_sandbox_file(
         if session.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="Access denied")
 
-        workspace_prefix = str(session.vm_root_dir) + "/"
-        if not path.startswith(workspace_prefix):
+        local_path = _Path(path)
+        if not is_within_directory(local_path, _Path(session.vm_root_dir)):
             raise HTTPException(status_code=403, detail="File path not under session workspace")
 
-        local_path = _Path(path)
         if local_path.is_file():
             try:
                 content = local_path.read_text(encoding="utf-8", errors="replace")
@@ -2030,35 +2168,7 @@ async def download_sandbox_file(
         if session.user_id != current_user.id:
             raise HTTPException(status_code=403, detail="Access denied")
 
-        workspace_prefix = str(session.vm_root_dir) + "/"
-        if not path.startswith(workspace_prefix):
-            raise HTTPException(status_code=403, detail="File path not under session workspace")
-
-        local_path = _Path(path)
-        if local_path.is_file():
-            return FileResponse(
-                path=str(local_path),
-                filename=local_path.name,
-                media_type="application/octet-stream",
-            )
-
-        content = await _sandbox_file_read(path)
-        if content is None:
-            raise HTTPException(status_code=404, detail="File not found")
-
-        filename = path.rsplit("/", 1)[-1] if "/" in path else path
-        from urllib.parse import quote
-        try:
-            filename.encode("ascii")
-            cd_header = f'attachment; filename="{filename}"'
-        except UnicodeEncodeError:
-            encoded = quote(filename)
-            cd_header = f"attachment; filename*=UTF-8''{encoded}"
-        return Response(
-            content=content.encode("utf-8") if isinstance(content, str) else content,
-            media_type="application/octet-stream",
-            headers={"Content-Disposition": cd_header},
-        )
+        return await _download_session_path(session, path)
     except ScienceSessionNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except HTTPException:

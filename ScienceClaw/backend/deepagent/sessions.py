@@ -12,6 +12,7 @@ from backend.mongodb.db import db
 from backend.deepagent.plan_types import PlanStep
 
 _BASE_WORKSPACE = os.environ.get("WORKSPACE_DIR", "/home/scienceclaw")
+_MAX_SESSION_EVENTS = int(os.environ.get("MAX_SESSION_EVENTS", "4000"))
 
 
 def _render_planner_md(plan: List[PlanStep]) -> str:
@@ -60,6 +61,8 @@ class ScienceSession:
     updated_at: int = 0
     unread_message_count: int = 0
     is_shared: bool = False
+    share_token: Optional[str] = None
+    share_expires_at: int = 0
     latest_message: str = ""
     latest_message_at: int = 0
     pinned: bool = False
@@ -114,6 +117,16 @@ class ScienceSession:
         pass
 
     async def save(self):
+        events = self.events or []
+        if len(events) > _MAX_SESSION_EVENTS:
+            logger.warning(
+                "Session {} events truncated from {} to {}",
+                self.session_id,
+                len(events),
+                _MAX_SESSION_EVENTS,
+            )
+            events = events[-_MAX_SESSION_EVENTS:]
+            self.events = events
         update_data = {
             "mode": self.mode,
             "plan": self.plan,
@@ -122,10 +135,12 @@ class ScienceSession:
             "updated_at": int(time.time()),
             "unread_message_count": self.unread_message_count,
             "is_shared": self.is_shared,
+            "share_token": self.share_token,
+            "share_expires_at": self.share_expires_at,
             "latest_message": self.latest_message,
             "latest_message_at": self.latest_message_at,
             "model_config": self.model_config,
-            "events": self.events,
+            "events": events,
             "pinned": self.pinned,
             "source": self.source,
         }
@@ -255,6 +270,8 @@ async def async_get_science_session(session_id: str) -> ScienceSession:
         updated_at=doc.get("updated_at", 0),
         unread_message_count=doc.get("unread_message_count", 0),
         is_shared=doc.get("is_shared", False),
+        share_token=doc.get("share_token"),
+        share_expires_at=int(doc.get("share_expires_at") or 0),
         latest_message=doc.get("latest_message", ""),
         latest_message_at=doc.get("latest_message_at", 0),
         pinned=doc.get("pinned", False),
@@ -301,6 +318,8 @@ async def async_list_science_sessions(user_id: Optional[str] = None) -> List[Sci
             updated_at=doc.get("updated_at", 0),
             unread_message_count=doc.get("unread_message_count", 0),
             is_shared=doc.get("is_shared", False),
+            share_token=doc.get("share_token"),
+            share_expires_at=int(doc.get("share_expires_at") or 0),
             latest_message=doc.get("latest_message", ""),
             latest_message_at=doc.get("latest_message_at", 0),
             pinned=doc.get("pinned", False),

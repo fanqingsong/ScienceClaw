@@ -85,14 +85,14 @@ Compose 未声明自定义网络，所有服务位于默认 bridge 网络，容�
 | 服务 | 容器端口 | 主机端口 | 职责 |
 |---|---|---|---|
 | `frontend` | 5173（开发）/ 80（发布） | 5173 | Web UI 与反向代理 |
-| `backend` | 8000 | 12001 | 认证、会话、Agent、技能与工具 API |
-| `sandbox` | 8080 | 18080 | 隔离执行：文件、Shell、浏览器、VNC |
-| `websearch` | 8068 | 8068 | 搜索与爬取微服务 |
-| `searxng` | 8080 | 26080 | 元搜索引擎，仅被 websearch 调用 |
-| `scheduler_api` | 8001 | 12002 | 定时任务与 webhook API |
+| `backend` | 8000 | 127.0.0.1:12001 | 认证、会话、Agent、技能与工具 API |
+| `sandbox` | 8080 | 无（仅内部） | 隔离执行：文件、Shell、浏览器、VNC；浏览器侧走已登录前端的 `/sandbox` 代理 |
+| `websearch` | 8068 | 127.0.0.1:8068 | 搜索与爬取微服务 |
+| `searxng` | 8080 | 127.0.0.1:26080 | 元搜索引擎，仅被 websearch 调用 |
+| `scheduler_api` | 8001 | 127.0.0.1:12002 | 定时任务与 webhook API，需登录态 |
 | `celery_worker` | — | — | 执行到期任务，回调 backend |
 | `celery_beat` | — | — | 每 60 秒扫描到期任务 |
-| `mongo` | 27017 | 27014 | 持久化，库名 `ai_agent` |
+| `mongo` | 27017 | 127.0.0.1:27014 | 持久化，库名 `ai_agent` |
 | `redis` | 6379 | — | Celery broker，仅内部访问 |
 
 启动依赖关系：
@@ -290,7 +290,11 @@ Agent 核心位于 `ScienceClaw/backend/deepagent/`，基于 `deepagents` 与 La
 - `AUTH_PROVIDER=local` 时启用本地账号；`none` 时走匿名用户。
 - 登录成功后写入 `user_sessions`，同时设置 cookie，并返回 Bearer token。
 - 受保护路由通过 `Authorization: Bearer` 或 cookie 校验 `user_sessions.expires_at`。
-- 启动时可按 `BOOTSTRAP_ADMIN_*` 创建管理员。
+- 沙箱只在 Compose 内网暴露 8080，不映射到宿主机。前端把 `/sandbox` 反代到沙箱前，会先调用 `/api/v1/auth/verify`；未登录请求返回 401。
+- 文件下载按会话工作区校验归属，不能跨用户读取。
+- 启动时可按 `BOOTSTRAP_ADMIN_*` 创建管理员。飞书内部配置接口同时校验内网来源和 `IM_INTERNAL_TOKEN`。
+- 飞书账号绑定使用机器人下发的 8 位一次性绑定码，Web 端不能直接凭 open_id 绑定。
+- 会话分享链接携带 `share_token`，默认 30 天过期；取消分享后令牌立即失效。
 
 ### 7.5 后端内部并发
 
@@ -454,7 +458,7 @@ backend 与 task-service 共用数据库 `ai_agent`。
 | `task_settings` | backend | 每用户 Agent 运行参数 |
 | `blocked_skills` / `blocked_tools` | backend | 用户屏蔽列表 |
 | `im_system_settings` | backend | 全局 IM 配置 |
-| `im_user_bindings` / `im_chat_sessions` / `im_message_dedup` | backend | IM 绑定、会话映射、消息去重 |
+| `im_user_bindings` / `im_chat_sessions` / `im_message_dedup` / `im_bind_challenges` | backend | IM 绑定、会话映射、消息去重、绑定码 |
 | `tasks` / `task_runs` / `webhooks` | task-service | 定时任务、执行历史、通知配置 |
 
 `session_events` 集合保留了索引定义，当前会话事件主要存放在 `sessions.events` 数组中。
@@ -486,6 +490,8 @@ backend 主要读取环境变量，开发态也可从 `.env` 加载。
 | `SANDBOX_REST_URL` | 沙箱 REST 地址 |
 | `WEBSEARCH_BASE_URL` / `WEBSEARCH_API_KEY` | 搜索服务 |
 | `TASK_SERVICE_API_KEY` | 保护 `/api/v1/chat` 与日程解析接口 |
+| `IM_INTERNAL_TOKEN` | 保护沙箱调用的飞书内部配置接口 |
+| `REGISTRATION_ENABLED` | 是否允许自助注册，默认 `true` |
 | `AUTH_PROVIDER` | `local` 或 `none` |
 | `BOOTSTRAP_ADMIN_*` | 初始管理员 |
 | `IM_ENABLED` / `LARK_*` | IM 开关与飞书应用凭证 |

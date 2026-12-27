@@ -23,6 +23,7 @@ from fastapi import HTTPException
 
 # 导入配置和日志模块
 from config import CONTENT_FILTER_THRESHOLD, WORD_COUNT_THRESHOLD
+from url_safety import validate_public_http_url
 import logger
 
 
@@ -130,6 +131,13 @@ class WebCrawler:
             cache_mode=CacheMode.BYPASS     # 不使用缓存
         )
  
+        safe_urls = []
+        for url in urls:
+            try:
+                safe_urls.append(validate_public_http_url(url))
+            except ValueError as exc:
+                logger.warning(f"跳过不安全的 URL {url}: {exc}")
+        urls = safe_urls
         logger.info(f"开始爬取URLs: {', '.join(urls)}")
         
         # 创建一个列表来存储所有成功URL的爬取结果

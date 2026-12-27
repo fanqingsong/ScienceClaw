@@ -99,6 +99,20 @@ async def init_system_models():
         else:
             await db.get_collection("models").update_one({"_id": doc["_id"]}, {"$set": doc})
 
+def user_can_access_model(model: ModelConfig, user_id: str) -> bool:
+    """System models are shared; user models are private to their owner."""
+    if model.is_system:
+        return True
+    return bool(model.user_id) and str(model.user_id) == str(user_id)
+
+
+def public_model_dict(model: ModelConfig) -> dict:
+    data = model.model_dump()
+    if data.get("api_key"):
+        data["api_key"] = "********"
+    return data
+
+
 async def get_model_config(model_id: str) -> Optional[ModelConfig]:
     doc = await db.get_collection("models").find_one({"_id": model_id})
     if not doc:

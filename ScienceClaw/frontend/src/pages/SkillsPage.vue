@@ -84,7 +84,7 @@
                       :class="skill.blocked ? 'text-amber-500 bg-amber-50 dark:bg-amber-900/20' : 'text-[var(--text-tertiary)] hover:bg-gray-100 dark:hover:bg-gray-800'">
                       <EyeOff v-if="skill.blocked" :size="13" /><Eye v-else :size="13" />
                     </button>
-                    <button @click.stop="confirmDeleteSkill(skill)" class="p-1.5 rounded-lg text-[var(--text-tertiary)] hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20 transition-colors">
+                    <button v-if="isAdmin" @click.stop="confirmDeleteSkill(skill)" class="p-1.5 rounded-lg text-[var(--text-tertiary)] hover:bg-red-50 hover:text-red-500 dark:hover:bg-red-900/20 transition-colors">
                       <Trash2 :size="13" />
                     </button>
                   </div>
@@ -139,7 +139,7 @@
                     class="px-2.5 py-1 text-[11px] rounded-lg bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400">
                     {{ t('Installed') }}
                   </button>
-                  <template v-else-if="item.installable">
+                  <template v-else-if="item.installable && isAdmin">
                     <button @click="openPreview(item)"
                       class="px-2.5 py-1 text-[11px] rounded-lg border border-[var(--border-light)] hover:bg-gray-50 dark:hover:bg-gray-800 transition-colors">
                       {{ t('Preview') }}
@@ -222,9 +222,11 @@ import { getSkills, blockSkill, deleteSkill as apiDeleteSkill, searchHubSkills, 
 import { ExternalSkillItem, HubSkillItem, HubSkillPreview } from '../types/response';
 import { useRouter } from 'vue-router';
 import { useI18n } from 'vue-i18n';
+import { useAuth } from '../composables/useAuth';
 
 const { t } = useI18n();
 const router = useRouter();
+const { isAdmin } = useAuth();
 const searchQuery = ref('');
 const skills = ref<ExternalSkillItem[]>([]);
 const loading = ref(false);
@@ -372,7 +374,7 @@ const closePreview = () => {
 };
 
 const canInstallPreview = computed(() => {
-  return !!previewTarget.value?.installable && !!previewData.value && !previewLoading.value && !installing.value && !previewError.value;
+  return !!isAdmin.value && !!previewTarget.value?.installable && !!previewData.value && !previewLoading.value && !installing.value && !previewError.value;
 });
 
 const executeInstall = async () => {

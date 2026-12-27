@@ -1,8 +1,7 @@
 // Backend API client configuration
 import axios, { AxiosError } from 'axios';
 import { fetchEventSource, EventSourceMessage } from '@microsoft/fetch-event-source';
-import { router } from '@/main';
-import { clearStoredTokens, getStoredToken, getStoredRefreshToken, storeToken } from './auth';
+import { clearStoredTokens, getStoredToken, getStoredRefreshToken, storeToken, storeRefreshToken } from './auth';
 
 // API configuration
 export const API_CONFIG = {
@@ -76,8 +75,7 @@ const processQueue = (error: any, token: string | null = null) => {
  */
 const redirectToLogin = () => {
   // Check if we're already on the login page
-  if (window.location.pathname === LOGIN_ROUTE || 
-      router.currentRoute.value.path === LOGIN_ROUTE) {
+  if (window.location.pathname === LOGIN_ROUTE) {
     return; // Already on login page, no need to redirect
   }
 
@@ -123,6 +121,9 @@ const refreshAuthToken = async (): Promise<string | null> => {
     if (response.data && response.data.data) {
       const newAccessToken = response.data.data.access_token;
       storeToken(newAccessToken);
+      if (response.data.data.refresh_token) {
+        storeRefreshToken(response.data.data.refresh_token);
+      }
       
       // Update default headers
       apiClient.defaults.headers.Authorization = `Bearer ${newAccessToken}`;

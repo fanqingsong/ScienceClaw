@@ -50,6 +50,8 @@ class MongoDB:
         # Users collection
         # username unique index
         await cls.db.users.create_index("username", unique=True)
+        await cls.db.user_sessions.create_index("refresh_token")
+        await cls.db.user_sessions.create_index("expires_at")
         
         # Sessions collection
         # user_id index for fast lookup
@@ -83,6 +85,14 @@ class MongoDB:
             "created_at",
             expireAfterSeconds=86400
         )
+        await cls.db.im_bind_challenges.create_index(
+            [("platform", 1), ("platform_user_id", 1)], unique=True
+        )
+        await cls.db.im_bind_challenges.create_index(
+            [("platform", 1), ("code", 1)], unique=True
+        )
+        await cls.db.im_bind_challenges.create_index("expires_at")
+        await cls.db.sessions.create_index("share_token")
 
     @classmethod
     def get_collection(cls, collection_name: str):
