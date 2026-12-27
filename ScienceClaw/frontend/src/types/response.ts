@@ -86,6 +86,32 @@ export interface ExternalSkillItem {
     builtin?: boolean;
 }
 
+export interface HubSkillItem {
+    name: string;
+    skill_id: string;
+    source: string;
+    installs: number;
+    id: string;
+    url: string;
+    github: boolean;
+    installed: boolean;
+    installable: boolean;
+}
+
+export interface HubSkillSearchResponse {
+    query: string;
+    results: HubSkillItem[];
+}
+
+export interface HubSkillPreview {
+    name: string;
+    skill_id: string;
+    source: string;
+    description: string;
+    skill_md: string;
+    github_url: string;
+}
+
 export interface ExternalToolItem {
     name: string;
     description: string;

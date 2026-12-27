@@ -218,7 +218,7 @@
                 <label class="text-sm font-medium text-[var(--text-secondary)]">{{ t('Provider') }} <span class="text-red-500">*</span></label>
                 <div class="grid grid-cols-3 gap-2">
                     <button 
-                        v-for="p in ['openai', 'anthropic', 'deepseek', 'gemini', 'glm', 'qwen', 'kimi', 'minimax', 'taichu', 'other']" 
+                        v-for="p in ['openai', 'anthropic', 'deepseek', 'gemini', 'glm', 'qwen', 'kimi', 'minimax', 'siliconflow', 'taichu', 'other']"
                         :key="p"
                         type="button"
                         class="px-3 py-2 rounded-lg text-xs font-medium border transition-all capitalize flex items-center justify-center gap-1.5"
@@ -226,7 +226,7 @@
                         @click="selectProvider(p)"
                     >
                         <ProviderIcon :provider="p" class="size-4" />
-                        {{ p }}
+                        {{ providerLabel(p) }}
                     </button>
                 </div>
             </div>
@@ -437,11 +437,28 @@ const PROVIDER_CONFIG: Record<string, { base_url: string; models: string[] }> = 
       'MiniMax-M2',
     ],
   },
+  siliconflow: {
+    base_url: 'https://api.siliconflow.cn/v1',
+    models: [
+      'deepseek-ai/DeepSeek-V3.2',
+      'Pro/deepseek-ai/DeepSeek-V3.2',
+      'deepseek-ai/DeepSeek-V4-Flash',
+      'deepseek-ai/DeepSeek-V4-Pro',
+      'Qwen/Qwen3.5-397B-A17B',
+      'Qwen/Qwen3-235B-A22B-Instruct-2507',
+    ],
+  },
   taichu: {
     base_url: '',
     models: ['taichu_llm'],
   },
 };
+
+const PROVIDER_LABELS: Record<string, string> = {
+  siliconflow: 'SiliconFlow',
+};
+
+const providerLabel = (p: string) => PROVIDER_LABELS[p] || p;
 
 const models = ref<ModelConfig[]>([]);
 const loading = ref(false);

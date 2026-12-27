@@ -8,7 +8,13 @@ from langchain_core.messages import HumanMessage
 
 from backend.user.dependencies import get_current_user, require_user, User
 from backend.mongodb.db import db
-from backend.models import ModelConfig, CreateModelRequest, UpdateModelRequest, list_user_models
+from backend.models import (
+    ModelConfig,
+    CreateModelRequest,
+    UpdateModelRequest,
+    list_user_models,
+    resolve_provider_base_url,
+)
 
 router = APIRouter(prefix="/models", tags=["models"])
 from loguru import logger
@@ -37,11 +43,12 @@ async def verify_model_connection(provider: str, base_url: str | None, api_key: 
                 timeout=10,
             )
         else:
-            logger.info(f"[verify_model] Using ChatOpenAI, base_url={base_url or '(default)'}")
+            resolved_base_url = resolve_provider_base_url(provider, base_url)
+            logger.info(f"[verify_model] Using ChatOpenAI, base_url={resolved_base_url or '(default)'}")
             chat = ChatOpenAI(
                 model=model_name,
                 api_key=api_key,
-                base_url=base_url if base_url else None,
+                base_url=resolved_base_url if resolved_base_url else None,
                 max_tokens=5,
                 timeout=10,
             )
@@ -103,9 +110,10 @@ async def list_models(current_user: User = Depends(require_user)):
 @router.post("", response_model=ApiResponse)
 async def create_model(body: CreateModelRequest, current_user: User = Depends(require_user)):
     """Add a user defined model"""
+    resolved_base_url = resolve_provider_base_url(body.provider, body.base_url)
     logger.info(f"[create_model] provider={body.provider}, model_name={body.model_name}, "
-                f"name={body.name}, base_url={body.base_url}, has_api_key={bool(body.api_key)}")
-    await verify_model_connection(body.provider, body.base_url, body.api_key, body.model_name)
+                f"name={body.name}, base_url={resolved_base_url}, has_api_key={bool(body.api_key)}")
+    await verify_model_connection(body.provider, resolved_base_url, body.api_key, body.model_name)
 
     model_id = str(uuid.uuid4())
     now = int(time.time())
@@ -114,7 +122,7 @@ async def create_model(body: CreateModelRequest, current_user: User = Depends(re
         id=model_id,
         name=body.name,
         provider=body.provider,
-        base_url=body.base_url,
+        base_url=resolved_base_url,
         api_key=body.api_key,
         model_name=body.model_name,
         context_window=body.context_window,
@@ -193,12 +201,12 @@ async def detect_context_window(body: DetectContextWindowRequest, current_user: 
         return ApiResponse(data={"context_window": inferred, "source": "local"})
 
     api_key = body.api_key
-    base_url = body.base_url
+    base_url = resolve_provider_base_url(body.provider, body.base_url)
     if body.model_id and (not api_key):
         existing = await db.get_collection("models").find_one({"_id": body.model_id})
         if existing:
             api_key = api_key or existing.get("api_key")
-            base_url = base_url or existing.get("base_url")
+            base_url = resolve_provider_base_url(body.provider, base_url or existing.get("base_url"))
 
     if body.provider == "gemini":
         probed = await _probe_gemini_context_window(api_key, body.model_name)
@@ -228,13 +236,18 @@ async def update_model(model_id: str, body: UpdateModelRequest, current_user: Us
     if not update_data:
         return ApiResponse(data={"id": model_id})
     
-    merged_base_url = update_data.get("base_url", existing.get("base_url"))
+    merged_provider = existing.get("provider")
+    merged_base_url = resolve_provider_base_url(
+        merged_provider,
+        update_data.get("base_url", existing.get("base_url")),
+    )
     merged_api_key = update_data.get("api_key", existing.get("api_key"))
     merged_model_name = update_data.get("model_name", existing.get("model_name"))
-    merged_provider = existing.get("provider")
     
     if any(k in update_data for k in ["base_url", "api_key", "model_name"]):
         await verify_model_connection(merged_provider, merged_base_url, merged_api_key, merged_model_name)
+    if "base_url" in update_data:
+        update_data["base_url"] = merged_base_url
 
     update_data["updated_at"] = int(time.time())
     

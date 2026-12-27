@@ -17,6 +17,7 @@ from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage
 
 from backend.config import settings
+from backend.models import resolve_provider_base_url
 
 
 # ─── Monkey-patch langchain-openai to preserve reasoning_content ─────────────
@@ -98,6 +99,7 @@ _KNOWN_CONTEXT_WINDOWS: list[tuple[str, int]] = [
     ("deepseek-v4",             1_000_000),
     ("deepseek-chat",           131_072),
     ("deepseek-reasoner",       131_072),
+    ("deepseek-v3.2",           163_840),
     ("deepseek-v3",             131_072),
     ("deepseek-r1",             131_072),
     ("deepseek-r2",             131_072),
@@ -425,7 +427,7 @@ def get_llm_model(
 
         model = _SafeChatOpenAI(
             model=model_name,
-            base_url=config.get("base_url") or settings.model_ds_base_url,
+            base_url=resolve_provider_base_url(provider, config.get("base_url")) or settings.model_ds_base_url,
             api_key=config.get("api_key") or settings.model_ds_api_key,
             max_tokens=effective_max_tokens,
             max_retries=3,

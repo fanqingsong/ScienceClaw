@@ -51,6 +51,12 @@ from backend.deepagent.sessions import (
 )
 from backend.user.dependencies import get_current_user, require_user, User
 from backend.models import get_model_config
+from backend.skills_hub import (
+    HubError,
+    install_hub_skill,
+    preview_hub_skill,
+    search_hub_skills,
+)
 
 router = APIRouter(prefix="/sessions", tags=["sessions"])
 
@@ -782,6 +788,84 @@ async def list_skills(current_user: User = Depends(require_user)) -> ApiResponse
         return ApiResponse(data=builtin + external)
     except Exception as exc:
         logger.exception("list_skills failed")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+def _installed_skill_names() -> set:
+    names: set = set()
+    for item in (
+        _list_skill_dirs(_BUILTIN_SKILLS_DIR, builtin=True)
+        + _list_skill_dirs(_EXTERNAL_SKILLS_DIR, builtin=False)
+    ):
+        name = item.get("name")
+        if name:
+            names.add(str(name))
+    for base_dir in (_BUILTIN_SKILLS_DIR, _EXTERNAL_SKILLS_DIR):
+        base = _Path(base_dir)
+        if not base.is_dir():
+            continue
+        for child in base.iterdir():
+            if child.is_dir() and not child.name.startswith(".") and (child / "SKILL.md").is_file():
+                names.add(child.name)
+    return names
+
+
+class HubInstallRequest(BaseModel):
+    source: str = Field(..., description="GitHub source in owner/repo form")
+    skill: str = Field(..., description="Skill id to install")
+
+
+@router.get("/skills/hub/search", response_model=ApiResponse)
+async def search_skills_hub(
+    q: str = Query(default="", description="Search query"),
+    current_user: User = Depends(require_user),
+) -> ApiResponse:
+    """Search skills.sh and mark local/GitHub installability."""
+    try:
+        data = await search_hub_skills(q, _installed_skill_names())
+        return ApiResponse(data=data)
+    except HubError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except Exception as exc:
+        logger.exception("search_skills_hub failed")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.get("/skills/hub/preview", response_model=ApiResponse)
+async def preview_skills_hub(
+    source: str = Query(..., description="GitHub source in owner/repo form"),
+    skill: str = Query(..., description="Skill id to preview"),
+    current_user: User = Depends(require_user),
+) -> ApiResponse:
+    """Download a GitHub skill and return its SKILL.md for preview."""
+    try:
+        data = await preview_hub_skill(source, skill)
+        return ApiResponse(data=data)
+    except HubError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except Exception as exc:
+        logger.exception("preview_skills_hub failed")
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+@router.post("/skills/hub/install", response_model=ApiResponse)
+async def install_skills_hub(
+    body: HubInstallRequest,
+    current_user: User = Depends(require_user),
+) -> ApiResponse:
+    """Install a GitHub skill directly into the permanent Skills directory."""
+    try:
+        data = await install_hub_skill(
+            body.source,
+            body.skill,
+            _EXTERNAL_SKILLS_DIR,
+            _installed_skill_names(),
+        )
+        return ApiResponse(data=data)
+    except HubError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+    except Exception as exc:
+        logger.exception("install_skills_hub failed")
         raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 

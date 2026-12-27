@@ -8,6 +8,18 @@ from loguru import logger
 from backend.mongodb.db import db
 from backend.config import settings
 
+PROVIDER_DEFAULT_BASE_URLS = {
+    "siliconflow": "https://api.siliconflow.cn/v1",
+}
+
+
+def resolve_provider_base_url(provider: str | None, base_url: str | None) -> str | None:
+    """Fill in a known OpenAI-compatible endpoint when the user leaves Base URL empty."""
+    if base_url:
+        return base_url
+    return PROVIDER_DEFAULT_BASE_URLS.get((provider or "").lower())
+
+
 class ModelConfig(BaseModel):
     id: str = Field(default_factory=lambda: str(uuid.uuid4()))
     name: str = Field(..., description="Display Name")

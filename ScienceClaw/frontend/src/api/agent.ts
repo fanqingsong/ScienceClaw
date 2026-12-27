@@ -1,6 +1,6 @@
 import { apiClient, ApiResponse, createSSEConnection, SSECallbacks } from './client';
 import type { FileInfo } from './file';
-import { ListSessionItem, SessionStatus, GetSessionResponse, SkillItem, ExternalSkillItem, ExternalToolItem } from '../types/response';
+import { ListSessionItem, SessionStatus, GetSessionResponse, SkillItem, ExternalSkillItem, ExternalToolItem, HubSkillSearchResponse, HubSkillPreview } from '../types/response';
 
 // Re-export or alias if needed for backward compatibility, 
 // but prefer using types from response.ts to ensure consistency.
@@ -147,6 +147,30 @@ export function getSkillFileDownloadUrl(skillName: string, path: string): string
 
 export async function saveSkillFromSession(sessionId: string, skillName: string): Promise<{skill_name: string, saved: boolean}> {
   const response = await apiClient.post<ApiResponse<{skill_name: string, saved: boolean}>>(`/sessions/${sessionId}/skills/save`, { skill_name: skillName });
+  return response.data.data;
+}
+
+export async function searchHubSkills(query: string): Promise<HubSkillSearchResponse> {
+  const response = await apiClient.get<ApiResponse<HubSkillSearchResponse>>('/sessions/skills/hub/search', {
+    params: { q: query },
+  });
+  return response.data.data;
+}
+
+export async function previewHubSkill(source: string, skill: string): Promise<HubSkillPreview> {
+  const response = await apiClient.get<ApiResponse<HubSkillPreview>>('/sessions/skills/hub/preview', {
+    params: { source, skill },
+    timeout: 90000,
+  });
+  return response.data.data;
+}
+
+export async function installHubSkill(source: string, skill: string): Promise<{skill_name: string, installed: boolean}> {
+  const response = await apiClient.post<ApiResponse<{skill_name: string, installed: boolean}>>(
+    '/sessions/skills/hub/install',
+    { source, skill },
+    { timeout: 90000 },
+  );
   return response.data.data;
 }
 
